@@ -8,6 +8,11 @@ struct APIError: LocalizedError {
     var signedOut: Bool { status == 401 }
 }
 
+extension JSONDecoder {
+    /// The server's JSON: snake_case keys, decoded as camelCase.
+    static let api: JSONDecoder = { let d = JSONDecoder(); d.keyDecodingStrategy = .convertFromSnakeCase; return d }()
+}
+
 private struct ErrorBody: Codable { struct Inner: Codable { let code: String; let message: String }; let error: Inner }
 
 /// Talks to the listings server's /api/v1. One shared instance; the server address and token are
@@ -24,7 +29,7 @@ final class API {
         set { Keychain.set("token", newValue) }
     }
 
-    private let decoder: JSONDecoder = { let d = JSONDecoder(); d.keyDecodingStrategy = .convertFromSnakeCase; return d }()
+    private let decoder = JSONDecoder.api
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
         c.timeoutIntervalForRequest = 30

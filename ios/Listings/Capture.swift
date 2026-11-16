@@ -14,6 +14,8 @@ struct CaptureHomeView: View {
     @State private var estimate: String?
     @State private var problem: String?
     @State private var busy = false
+    @State private var reloads = 0
+    @State private var openDraft: String?
 
     var open: [Batch] { batches.filter { $0.finishedAt == nil } }
     var toDraft: [Batch] { batches.filter { $0.finishedAt != nil && $0.items.contains { !$0.drafted && !$0.photos.isEmpty } } }
@@ -24,6 +26,7 @@ struct CaptureHomeView: View {
             List {
                 ProblemRow(text: problem)
                 ProblemRow(text: uploads.problem)
+                DraftsSection(reloadKey: reloads)
                 Section("New tote") {
                     TextField(nextFree.isEmpty ? "Tote" : "Tote (next free: \(nextFree))", text: $tote)
                         .textInputAutocapitalization(.characters).autocorrectionDisabled()
@@ -51,7 +54,7 @@ struct CaptureHomeView: View {
                             Task { await createDrafts() }
                         }.bold().disabled(chosenCount == 0 || busy || (job.map { !$0.finished } ?? false))
                     } header: { Text("Finished, not drafted yet") } footer: {
-                        Text("Claude writes each item's title, description, condition and price from its photos and note. Review them on the website's Drafts page.")
+                        Text("Claude writes each item's title, description, condition and price from its photos and note. Review them under Drafts to review, above.")
                     }
                 }
                 if let job { Section("Drafting") { JobRow(job: job, estimate: estimate) } }
@@ -60,11 +63,13 @@ struct CaptureHomeView: View {
             .refreshable { await load() }
             .task { await load() }
             .fullScreenCover(item: $shooting, onDismiss: { Task { await load() } }) { b in ShootView(batch: b) }
+            .navigationDestination(item: $openDraft) { DraftEditor(sku: $0) }
             .task(id: job.map { $0.finished ? -1 : $0.id }) { await follow() }
         }
     }
 
     func load() async {
+        reloads += 1
         problem = await session.run {
             async let totes: TotesReply = API.shared.get("/totes")
             async let list: BatchesReply = API.shared.get("/batches")
@@ -76,6 +81,10 @@ struct CaptureHomeView: View {
         if open > 0, shooting == nil, let b = batches.first(where: { $0.id == open }) {
             UserDefaults.standard.removeObject(forKey: "debugShoot")
             shooting = b
+        }
+        if let sku = UserDefaults.standard.string(forKey: "debugDraft"), openDraft == nil {  // -debugDraft <sku>
+            UserDefaults.standard.removeObject(forKey: "debugDraft")
+            openDraft = sku
         }
         #endif
     }
