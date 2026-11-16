@@ -38,6 +38,7 @@ struct HomeView: View {
                 Section { Button("Sign out \(session.user?.name ?? "")", role: .destructive) { session.signOut() } }
             }
             .navigationTitle("Home")
+            .scanToOpen()
             .refreshable { await load() }
             .task { await load() }
         }

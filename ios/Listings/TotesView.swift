@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TotesView: View {
-    var body: some View { NavigationStack { TotesList() } }
+    var body: some View { NavigationStack { TotesList().scanToOpen() } }
 }
 
 struct TotesList: View {
@@ -46,26 +46,50 @@ struct ToteDetail: View {
     @State private var items: [Item] = []
     @State private var problem: String?
     @State private var done: String?
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
+    @State private var combining = false
+    @State private var scrapping = false
 
     var onHand: [Item] { items.filter { !["SENT_TO_POST_OFFICE", "DELIVERED"].contains($0.status) } }
+    var admin: Bool { session.user?.role == "admin" }
 
     var body: some View {
         List {
             ProblemRow(text: problem)
             if let done { Text(done).foregroundStyle(.green) }
-            Section {
-                NavigationLink("Count this tote") { CountView(code: code, items: onHand) }
-                Button("Mark checked") {
-                    Task { problem = await session.run { try await API.shared.sendNoReply("POST", "/totes/\(API.part(code))/checked"); done = "Recorded that \(code) was checked." } }
-                }
+            if !selecting {
+                Section {
+                    NavigationLink("Count this tote") { CountView(code: code, items: onHand) }
+                    Button("Mark checked") {
+                        Task { problem = await session.run { try await API.shared.sendNoReply("POST", "/totes/\(API.part(code))/checked"); done = "Recorded that \(code) was checked." } }
+                    }
+                    Button("Combine other totes into \(code)…") { combining = true }
+                    if admin { Button("Scrap…", role: .destructive) { scrapping = true } }
+                } footer: { Text("To send some items to another tote, tap Select, tick them, then Act on them.") }
             }
             Section("\(onHand.count) on hand") {
-                ForEach(onHand) { item in NavigationLink { ItemDetail(sku: item.sku) } label: { ItemRow(item: item) } }
+                SelectableItems(items: onHand, selecting: $selecting, selected: $selected)
             }
         }
         .navigationTitle(code)
+        .toolbar {
+            Button(selecting ? "Done" : "Select") { selecting.toggle(); selected = [] }.disabled(onHand.isEmpty)
+        }
+        .safeAreaInset(edge: .bottom) {
+            if selecting && !selected.isEmpty {
+                BulkBar(skus: Array(selected)) { message in finished(message) }
+            }
+        }
+        .sheet(isPresented: $combining) { CombineSheet(code: code) { finished($0) } }
+        .sheet(isPresented: $scrapping) { ScrapSheet(code: code) { finished($0) } }
         .refreshable { await load() }
         .task { await load() }
+    }
+
+    func finished(_ message: String) {
+        done = message; selected = []; selecting = false
+        Task { await load() }
     }
 
     func load() async { problem = await session.run { items = try await API.shared.get("/totes/" + API.part(code), as: ToteReply.self).items } }

@@ -12,6 +12,7 @@ struct ItemsView: View {
         NavigationStack {
             ItemList(title: "Items", filters: ["status": status], query: query)
                 .searchable(text: $query, prompt: "SKU or words in the title")
+                .scanToOpen()
                 .toolbar {
                     Picker("Status", selection: $status) {
                         Text("On hand").tag("ON_HAND"); Text("Missing").tag("MISSING"); Text("Any").tag("")
@@ -30,14 +31,35 @@ struct ItemList: View {
     @State private var items: [Item] = []
     @State private var total = 0
     @State private var problem: String?
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
+    @State private var done: String?
 
     var body: some View {
         List {
             ProblemRow(text: problem)
+            if let done { Text(done).foregroundStyle(.green).font(.callout) }
             if total > items.count { Text("Showing \(items.count) of \(total)").font(.caption).foregroundStyle(.secondary) }
-            ForEach(items) { item in NavigationLink { ItemDetail(sku: item.sku) } label: { ItemRow(item: item) } }
+            SelectableItems(items: items, selecting: $selecting, selected: $selected)
         }
         .navigationTitle(title)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(selecting ? "Done" : "Select") { selecting.toggle(); selected = [] }.disabled(items.isEmpty)
+            }
+            if selecting {
+                ToolbarItem(placement: .bottomBar) {
+                    Button(selected.count == items.count ? "Untick all" : "Tick all") {
+                        selected = selected.count == items.count ? [] : Set(items.map(\.sku))
+                    }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if selecting && !selected.isEmpty {
+                BulkBar(skus: Array(selected)) { message in done = message; selected = []; selecting = false; Task { await load() } }
+            }
+        }
         .refreshable { await load() }
         .task(id: "\(filters)\(query)") { await load() }
     }
