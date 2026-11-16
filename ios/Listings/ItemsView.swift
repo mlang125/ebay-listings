@@ -117,6 +117,7 @@ struct ItemDetail: View {
     @State private var relistedAs = ""
     @State private var problem: String?
     @State private var done: String?
+    @State private var printing = false
 
     var item: Item? { full?.item }
     var live: Bool { item?.status == "LISTED" }
@@ -145,6 +146,7 @@ struct ItemDetail: View {
                     }
                 }
                 Section {
+                    Button("Print SKU sticker") { printing = true }
                     Button(item.missingSince == nil ? "Mark missing" : "Found it") { act("missing", ["missing": item.missingSince == nil]) }
                     Menu("Set status") {
                         ForEach(statuses, id: \.self) { s in Button(label(s)) { act("status", ["status": s]) } }
@@ -214,6 +216,7 @@ struct ItemDetail: View {
         .navigationTitle(sku)
         .refreshable { await load() }
         .task { await load() }
+        .sheet(isPresented: $printing) { PrintSheet(kind: .stickers, codes: [item?.sku ?? sku]) }
     }
 
     /// Only the record fields that changed.

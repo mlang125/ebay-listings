@@ -88,6 +88,7 @@ struct ScanToOpen: ViewModifier {
     @State private var scanning = false
     @State private var target: ScanTarget?
     @State private var page: String?
+    @State private var label: ToteCode?
     func body(content: Content) -> some View {
         content
             .toolbar {
@@ -96,6 +97,7 @@ struct ScanToOpen: ViewModifier {
                 }
             }
             .sheet(isPresented: $scanning) { ScanSheet { target = $0 } }
+            .sheet(item: $label) { PrintSheet(kind: .labels, codes: [$0.code]) }
             .task {
                 #if DEBUG
                 // Simulator checks: -debugOpen <tote, SKU or label address> opens it as a scan would.
@@ -103,6 +105,7 @@ struct ScanToOpen: ViewModifier {
                     UserDefaults.standard.removeObject(forKey: "debugOpen")
                     target = ScanTarget.from(text)
                     page = ["sales", "activity", "people", "checks", "relists"].contains(text) ? text : nil
+                    if text.hasPrefix("label:") { label = ToteCode(code: String(text.dropFirst(6))) }
                 }
                 #endif
             }
@@ -123,6 +126,7 @@ struct ScanToOpen: ViewModifier {
             }
     }
 }
+struct ToteCode: Identifiable { let code: String; var id: String { code } }
 extension View { func scanToOpen() -> some View { modifier(ScanToOpen()) } }
 
 // MARK: - Acting on several items at once
@@ -135,6 +139,7 @@ struct BulkBar: View {
     @State private var askTote = false
     @State private var tote = ""
     @State private var problem: String?
+    @State private var printing = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -152,6 +157,7 @@ struct BulkBar: View {
                     Menu("Suggest a lower price") {
                         ForEach([10, 20, 30], id: \.self) { p in Button("\(p)% lower") { act(["action": "drop", "percent": p]) } }
                     }
+                    Button("Print SKU stickers") { printing = true }
                 } label: { Label("Act on \(skus.count)", systemImage: "ellipsis.circle").bold() }
                 .disabled(skus.isEmpty)
             }
@@ -163,6 +169,7 @@ struct BulkBar: View {
             Button("Move") { act(["action": "move", "tote": tote]); tote = "" }
             Button("Cancel", role: .cancel) {}
         }
+        .sheet(isPresented: $printing) { PrintSheet(kind: .stickers, codes: skus.sorted()) }
     }
 
     func act(_ body: [String: Any]) {

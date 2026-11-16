@@ -50,6 +50,7 @@ struct ToteDetail: View {
     @State private var selected: Set<String> = []
     @State private var combining = false
     @State private var scrapping = false
+    @State private var printing = false
 
     var onHand: [Item] { items.filter { !["SENT_TO_POST_OFFICE", "DELIVERED"].contains($0.status) } }
     var admin: Bool { session.user?.role == "admin" }
@@ -64,6 +65,7 @@ struct ToteDetail: View {
                     Button("Mark checked") {
                         Task { problem = await session.run { try await API.shared.sendNoReply("POST", "/totes/\(API.part(code))/checked"); done = "Recorded that \(code) was checked." } }
                     }
+                    Button("Print label") { printing = true }
                     Button("Combine other totes into \(code)…") { combining = true }
                     if admin { Button("Scrap…", role: .destructive) { scrapping = true } }
                 } footer: { Text("To send some items to another tote, tap Select, tick them, then Act on them.") }
@@ -83,6 +85,7 @@ struct ToteDetail: View {
         }
         .sheet(isPresented: $combining) { CombineSheet(code: code) { finished($0) } }
         .sheet(isPresented: $scrapping) { ScrapSheet(code: code) { finished($0) } }
+        .sheet(isPresented: $printing) { PrintSheet(kind: .labels, codes: [code]) }
         .refreshable { await load() }
         .task { await load() }
     }

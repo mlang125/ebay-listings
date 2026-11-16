@@ -3,7 +3,7 @@
 {% block body %}
 {# Only this page prints at label size; the pick list keeps the normal paper size. #}
 <style>@media print { @page { size: 4in 6in; margin: 0; } }</style>
-<div class="noprint">
+{% if not printing %}<div class="noprint">
   <div class="head">
     <h1>Tote labels <span class="muted">{{ labels|length }}</span></h1>
     <button class="primary" onclick="window.print()">Print</button>
@@ -15,7 +15,7 @@
   <p class="muted small">One 4×6 label per page. Scanning the code opens the tote's page at {{ base }}.
     {% if not label_url_set %}That's the address this page was opened with; if the Mac's address changes, set
     LABEL_URL in .env (for example http://your-mac-name.local:5050) before printing.{% endif %}</p>
-</div>
+</div>{% endif %}
 <div class="labels">
   {% for l in labels %}
   <div class="tote-label">

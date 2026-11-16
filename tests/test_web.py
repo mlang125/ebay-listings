@@ -940,6 +940,7 @@ assert isinstance(rl["pairs"], list) and isinstance(rl["unlinked"], list)
 html = api_c.get("/api/v1/print/labels?codes=Q9", headers=H)
 assert html.status_code == 200 and "Q9" in html.get_data(as_text=True) and "<svg" in html.get_data(as_text=True)
 assert 'class="top"' not in html.get_data(as_text=True), "no website menu on a page the app prints"
+assert "window.print()" not in html.get_data(as_text=True), "nor the website's own print form"
 assert api_c.get("/api/v1/print/labels", headers=H).status_code == 400
 assert api_c.get("/api/v1/print/labels?codes=Q9").status_code == 401, "printing needs the app's sign-in"
 html = api_c.get("/api/v1/print/stickers?skus=" + sku1, headers=H).get_data(as_text=True)
@@ -1049,6 +1050,7 @@ with fresh() as conn:
 os.makedirs(os.path.join(S, "inbox", "z9-upload")); open(os.path.join(S, "inbox", "z9-upload", "001-a.jpg"), "wb").write(JPG)
 assert sam.get("/totes/Z9/scrap").status_code == 403, "admins only"
 check(c.get("/totes/Z9"), has=["Scrap…"])
+check(c.get("/labels?codes=Z9"), has=["window.print()", "Z9"])
 check(c.get("/totes/Z9/scrap"), has=["2 items will be deleted", z1, z2, "These stay in Z9", z_listed, "it was published on eBay", "z9-upload"])
 plan = api_c.get("/api/v1/totes/Z9/scrap", headers=H).get_json()
 assert {r["sku"] for r in plan["items"]} == {z1, z2} and set(plan["batches"]) == {zb["name"], "z9-upload"}, plan
