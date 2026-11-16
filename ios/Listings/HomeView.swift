@@ -35,6 +35,10 @@ struct HomeView: View {
                         ForEach(home.counts.sorted(by: { $0.key < $1.key }), id: \.key) { LabeledContent($0.key.replacingOccurrences(of: "_", with: " ").capitalized, value: "\($0.value)") }
                     }
                 }
+                Section("More") {
+                    NavigationLink { ChecksView() } label: { Label("Checks", systemImage: "checklist") }
+                    NavigationLink { RelistsView() } label: { Label("Relists", systemImage: "arrow.triangle.2.circlepath") }
+                }
                 Section { Button("Sign out \(session.user?.name ?? "")", role: .destructive) { session.signOut() } }
             }
             .navigationTitle("Home")
@@ -50,6 +54,8 @@ struct HomeView: View {
         problem = await session.run {
             let r: SyncReply = try await API.shared.send("POST", "/sync/orders")
             syncNote = "\(r.orders) orders checked, \(r.newSales) new sales."
+                + ((r.ended ?? []).isEmpty ? "" : " \(r.ended!.count) ended on eBay: " + r.ended!.map(\.sku).joined(separator: ", ") + ".")
+                + (r.endedError.map { " Couldn't check for ended listings: \($0)" } ?? "")
         }
         await load()
     }
@@ -63,6 +69,8 @@ struct AttentionList: View {
         case "items": ItemList(title: attention.what.capitalized, filters: attention.filters.mapValues(\.text))
         case "picklist": PickListView()
         case "totes": TotesList(unchecked: true)
+        case "relists": RelistsView()
+        case "checks": ChecksView()
         default: Text("Open the \(attention.list) page on the website for this.").padding()
         }
     }

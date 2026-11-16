@@ -19,7 +19,53 @@ struct Item: Codable, Identifiable, Hashable {
     let missingSince: String?
     let daysListed: Int?
     let suggestedPrice: Double?
+    var condition: String? = nil
+    var category: String? = nil
+    var cost: Double? = nil
+    var costNote: String? = nil
+    var listingId: String? = nil
+    var relistedAs: String? = nil
+    var lastChange: String? = nil
 }
+
+/// Any JSON value, for event details whose shape varies.
+enum JSONValue: Codable, Hashable {
+    case string(String), number(Double), bool(Bool), array([JSONValue]), object([String: JSONValue]), null
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let n = try? c.decode(Double.self) { self = .number(n) }
+        else if let s = try? c.decode(String.self) { self = .string(s) }
+        else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
+        else { self = .object(try c.decode([String: JSONValue].self)) }
+    }
+    func encode(to encoder: Encoder) throws {}
+    /// Short and readable, like the website's event details.
+    var text: String {
+        switch self {
+        case .string(let s): return s
+        case .number(let n): return n == n.rounded() && abs(n) < 1e12 ? String(Int(n)) : String(format: "%.2f", n)
+        case .bool(let b): return b ? "yes" : "no"
+        case .array(let a): return a.map(\.text).joined(separator: ", ")
+        case .object(let o): return o.sorted { $0.key < $1.key }.map { "\($0.key.replacingOccurrences(of: "_", with: " ")): \($0.value.text)" }.joined(separator: "; ")
+        case .null: return "empty"
+        }
+    }
+}
+
+struct ItemEvent: Codable, Hashable {
+    let at: String
+    let action: String
+    let fromStatus: String?
+    let toStatus: String?
+    let actor: String?
+    let user: String?
+    let data: JSONValue?
+}
+struct ItemListing: Codable, Hashable { let listingId: String; let env: String?; let price: Double?; let listedAt: String?; let endedAt: String? }
+struct ItemSale: Codable, Hashable { let orderId: String; let createdAt: String?; let status: String?; let price: Double?; let quantity: Int? }
+struct ItemFullReply: Codable { let item: Item; let listings: [ItemListing]; let sales: [ItemSale]; let history: [ItemEvent] }
 struct ItemsReply: Codable { let items: [Item]; let total: Int }
 struct ItemReply: Codable { let item: Item }
 
@@ -118,5 +164,6 @@ struct PickItem: Codable, Identifiable, Hashable {
 struct PickListReply: Codable { let items: [PickItem]; let total: Int; let lastSync: String? }
 struct PackReply: Codable { let changed: [String]; let skipped: [String] }
 struct DoneReply: Codable { let done: String }
-struct SyncReply: Codable { let orders: Int; let newSales: Int }
+struct EndedItem: Codable, Hashable { let sku: String; let title: String? }
+struct SyncReply: Codable { let orders: Int; let newSales: Int; let ended: [EndedItem]?; let endedError: String? }
 struct CountReply: Codable { let message: String }
