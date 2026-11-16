@@ -120,8 +120,8 @@ changed (photos added, removed or reordered, note rewritten) at any time until i
 that's what lets the app swipe back to an earlier item.
 
 Once drafted, an item's `draft` holds its title, price, condition and `needs_check` (questions a
-person should answer before listing), and the item is reviewed and corrected on the website's
-Drafts page like any other. Drafting also asks eBay (read only) for the item's category.
+person should answer before listing), and the item is reviewed and corrected like any other draft, on
+the website's Drafts page or in the app (GET /drafts, then /drafts/{sku}). Drafting also asks eBay (read only) for the item's category.
 
 ## Reports and people
 

@@ -48,7 +48,10 @@ order; `batches.source = 'upload'`). Drafting one means: split at the whiteboard
 request (`drafter.seller_notes`); add drafting rules there, not in the code, when they're the owner's preferences. The Claude API drafter (`ebay/drafter.py`) is tested (Opus 5.5 is best, about
 $0.10/item).
 
-The phone app API (`web/api.py`, documented in `docs/API.md`) covers everything the website does. The website
+The phone app API (`web/api.py`, documented in `docs/API.md`) covers everything the website does. The iOS app (`ios/`,
+SwiftUI) has a screen for all of it; a new website feature needs its API endpoint and app screen too. DEBUG builds
+take `-debugToken`, `-server`, `-tab`, `-debugShoot`, `-debugDraft <sku>` and `-debugOpen <tote|sku|sales|...|label:A5>`
+for simulator checks. The website
 and the API share the logic for changes (`item_action`, `edit_changes`, `count_tote`, `ship`, `change_user`,
 `attention`, `data_checks` in `web/__init__.py`); put new logic there, not in a route, so they can't drift.
 App batches (`batches.source = 'app'`, `ebay/capture.py`) hold items shot one by one with a typed note instead

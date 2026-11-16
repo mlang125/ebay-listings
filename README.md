@@ -133,7 +133,10 @@ The phone apps (iOS first) talk to the same server through a JSON API at `/api/v
 then shoot item after item (each gets its SKU at once), add a note of quick tags and free text, finish
 the tote, and press Create drafts. Tap the tote's name while shooting to write a *tote note* once for every
 item in it (handy when a tote is mostly one kind of thing); an item's own note wins where they disagree. Claude drafts the items in the background (about $0.10 each with
-Opus); review them on the website's Drafts page as usual. The app signs in with a name and password
+Opus); review them in the app (Drafts to review, at the top of the Shoot tab) or on the website's Drafts page.
+The app does everything the website does: drafts (edit, answer questions, price check, publish), items and
+totes (select several and act on them, combine, scrap), a scanner for tote labels and SKU stickers, checks, the
+listing check, relists, shipping, sales, activity and people, and AirPrint for labels and stickers. The app signs in with a name and password
 once and keeps a token; changing someone's password or turning their account off ends it.
 
 ## Commands
