@@ -548,6 +548,35 @@ def answer_questions(conn, item, answers, actor, user, version=None):
 SCRAPPABLE = ("PENDING", "SKIPPED")  # never listed
 
 
+def _keep_reason(conn, r):
+    """Why an item can't be scrapped (published, sold, past PENDING/SKIPPED, a relist target), or None."""
+    if conn.execute("SELECT 1 FROM listings WHERE sku = ?", (r["sku"],)).fetchone():
+        return "it was published on eBay"
+    if r["status"] not in SCRAPPABLE:
+        return "it's %s" % r["status"].replace("_", " ").lower()
+    if conn.execute("SELECT 1 FROM order_lines WHERE sku = ?", (r["sku"],)).fetchone():
+        return "it has sales"
+    if conn.execute("SELECT 1 FROM items WHERE relisted_as = ?", (r["sku"],)).fetchone():
+        return "it's the relist of another item"
+    return None
+
+
+def _plan(conn, rows, batches):
+    """Split items into those that go and those that stay [(row, why)]; keep the batches that end up empty."""
+    items, kept = [], []
+    for r in rows:
+        why = _keep_reason(conn, r)
+        (kept.append((r, why)) if why else items.append(r))
+    going = {r["sku"] for r in items}
+    emptied = []
+    for b in batches:
+        left = {r[0] for r in conn.execute("SELECT sku FROM items WHERE batch_id = ? UNION SELECT sku FROM drafts"
+                                           " WHERE batch_id = ?", (b["id"], b["id"]))}
+        if left <= going:
+            emptied.append(b)
+    return {"items": items, "kept": kept, "batches": emptied}
+
+
 def scrap_plan(conn, code):
     """What scrapping a tote would do: `items` (never listed, so they go), `kept` [(row, why)] (they
     stay: published, sold, or another item points at them) and `batches` (its photo batches that end
@@ -555,39 +584,31 @@ def scrap_plan(conn, code):
     rows = conn.execute(
         "SELECT i.sku, i.title, i.status, i.batch_id FROM items i JOIN locations l ON l.id = i.location_id"
         " WHERE l.code = ? ORDER BY i.sku", (code,)).fetchall()
-    items, kept = [], []
-    for r in rows:
-        if conn.execute("SELECT 1 FROM listings WHERE sku = ?", (r["sku"],)).fetchone():
-            kept.append((r, "it was published on eBay"))
-        elif r["status"] not in SCRAPPABLE:
-            kept.append((r, "it's %s" % r["status"].replace("_", " ").lower()))
-        elif conn.execute("SELECT 1 FROM order_lines WHERE sku = ?", (r["sku"],)).fetchone():
-            kept.append((r, "it has sales"))
-        elif conn.execute("SELECT 1 FROM items WHERE relisted_as = ?", (r["sku"],)).fetchone():
-            kept.append((r, "it's the relist of another item"))
-        else:
-            items.append(r)
-    going = {r["sku"] for r in items}
-    batches = []
-    for b in conn.execute("SELECT b.* FROM batches b JOIN locations l ON l.id = b.location_id WHERE l.code = ?"
-                          " ORDER BY b.id", (code,)):
-        left = {r[0] for r in conn.execute("SELECT sku FROM items WHERE batch_id = ? UNION SELECT sku FROM drafts"
-                                           " WHERE batch_id = ?", (b["id"], b["id"]))}
-        if left <= going:
-            batches.append(b)
-    return {"items": items, "kept": kept, "batches": batches}
+    batches = conn.execute("SELECT b.* FROM batches b JOIN locations l ON l.id = b.location_id WHERE l.code = ?"
+                           " ORDER BY b.id", (code,)).fetchall()
+    return _plan(conn, rows, batches)
 
 
-def scrap_tote(conn, code, actor, user, batches_dir, inbox_dir):
-    """Empty a tote of test or mistaken items: every item in it that was never listed is deleted with
-    its draft and photos, and its photo batches that end up empty go too. Published items stay. The
-    tote's code stays (empty, ready to reuse), item histories stay, and one event on the tote records
-    who scrapped what; SKUs aren't reused (db.next_sku). Returns the plan that was carried out."""
-    if jobs._live(conn):
-        raise ValueError("Claude is drafting right now; scrap the tote when that's finished.")
-    plan = scrap_plan(conn, code)
+def batch_scrap_plan(conn, batch_id):
+    """What deleting one batch (a shoot of a tote) would do: the same shape as scrap_plan."""
+    batch = conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
+    if batch is None:
+        raise LookupError("No batch %s." % batch_id)
+    rows = conn.execute(
+        "SELECT sku, title, status, batch_id FROM items WHERE batch_id = ? OR sku IN"
+        " (SELECT sku FROM drafts WHERE batch_id = ?) ORDER BY sku", (batch_id, batch_id)).fetchall()
+    return dict(_plan(conn, rows, [batch]), batch=batch)
+
+
+def _carry_out(conn, plan, entity, entity_id, actor, user, batches_dir, inbox_dir):
+    """Delete the plan's items (with drafts and photos) and emptied batches, and record it in one event.
+    Item histories stay in events, so their SKUs are never handed out again (db.next_sku)."""
+    busy = {s for j in jobs._live(conn) for s in j["params"]["skus"]} & {r["sku"] for r in plan["items"]}
+    if busy:
+        raise ValueError("Claude is drafting %s right now; delete it when that's finished." % ", ".join(sorted(busy)))
     if not plan["items"] and not plan["batches"]:
-        raise ValueError("Nothing in %s can be scrapped." % code)
+        raise ValueError("Nothing here can be deleted: " + "; ".join("%s: %s" % (r["sku"], why) for r, why in plan["kept"])
+                         if plan["kept"] else "Nothing here to delete.")
     files = []
     with conn:
         for r in plan["items"]:
@@ -600,7 +621,7 @@ def scrap_tote(conn, code, actor, user, batches_dir, inbox_dir):
         for b in plan["batches"]:
             conn.execute("DELETE FROM drafts WHERE batch_id = ?", (b["id"],))
             conn.execute("DELETE FROM batches WHERE id = ?", (b["id"],))
-        db.log_event(conn, "location", code, "scrapped", actor, user, data={
+        db.log_event(conn, entity, entity_id, "scrapped", actor, user, data={
             "skus": [r["sku"] for r in plan["items"]], "batches": [b["name"] for b in plan["batches"]],
             "kept": [r["sku"] for r, _ in plan["kept"]]})
     # Files go only once the records are gone, so a failure above leaves everything as it was.
@@ -613,6 +634,35 @@ def scrap_tote(conn, code, actor, user, batches_dir, inbox_dir):
             if b["name"] and os.path.dirname(os.path.abspath(folder)) == os.path.abspath(base) and os.path.isdir(folder):
                 shutil.rmtree(folder)
     return plan
+
+
+def scrap_tote(conn, code, actor, user, batches_dir, inbox_dir):
+    """Empty a tote of test or mistaken items: every item in it that was never listed is deleted with
+    its draft and photos, and its photo batches that end up empty go too. Published items stay. The
+    tote's code stays (empty, ready to reuse), and one event on the tote records who scrapped what."""
+    plan = scrap_plan(conn, code)
+    if not plan["items"] and not plan["batches"]:
+        raise ValueError("Nothing in %s can be scrapped." % code)
+    return _carry_out(conn, plan, "location", code, actor, user, batches_dir, inbox_dir)
+
+
+def scrap_batch(conn, batch_id, actor, user, batches_dir, inbox_dir):
+    """Delete one batch (a tote's shoot, still being shot or drafted): its never-listed items with their
+    drafts and photos, and the batch itself once nothing is left in it. Published items stay. The tote
+    code isn't touched."""
+    plan = batch_scrap_plan(conn, batch_id)
+    return _carry_out(conn, plan, "batch", plan["batch"]["name"], actor, user, batches_dir, inbox_dir)
+
+
+def scrap_item(conn, sku, actor, user, batches_dir, inbox_dir):
+    """Delete one never-listed item with its draft and photos (a mistake or a test). Its batch stays."""
+    row = conn.execute("SELECT sku, title, status, batch_id FROM items WHERE sku = ?", (sku,)).fetchone()
+    if row is None:
+        raise LookupError("No item %s." % sku)
+    why = _keep_reason(conn, row)
+    if why:
+        raise ValueError("%s can't be deleted: %s." % (sku, why))
+    return _carry_out(conn, {"items": [row], "kept": [], "batches": []}, "item", sku, actor, user, batches_dir, inbox_dir)
 
 
 def draft_batches(conn):
@@ -957,6 +1007,36 @@ def _routes(app):
             flash("Someone saved this draft while you were answering, so nothing changed. Here's their version; "
                   "answer again.", "error")
         return redirect(url_for("draft", batch=batch, sku=sku))
+
+    @app.route("/drafts/<batch>/delete", methods=["POST"])
+    @login_required
+    def batch_delete(batch):
+        """Delete a batch: its never-listed items with drafts and photos, then the batch. Published items stay."""
+        require_role("admin", "lister")
+        row = g.conn.execute("SELECT id FROM batches WHERE name = ?", (batch,)).fetchone()
+        if row is None:
+            abort(404)
+        try:
+            plan = scrap_batch(g.conn, row["id"], "web", g.user["id"], app.config["BATCHES_DIR"], app.config["INBOX_DIR"])
+        except ValueError as e:
+            flash(str(e), "error")
+            return redirect(url_for("batch", batch=batch))
+        flash("Deleted %d item%s from %s." % (len(plan["items"]), "" if len(plan["items"]) == 1 else "s", batch)
+              + (" Kept: %s." % "; ".join("%s (%s)" % (r["sku"], why) for r, why in plan["kept"]) if plan["kept"] else ""), "ok")
+        return redirect(url_for("drafts_index") if plan["batches"] else url_for("batch", batch=batch))
+
+    @app.route("/drafts/<batch>/<sku>/delete", methods=["POST"])
+    @login_required
+    def draft_delete(batch, sku):
+        """Delete one never-listed item with its draft and photos."""
+        require_role("admin", "lister")
+        try:
+            scrap_item(g.conn, sku, "web", g.user["id"], app.config["BATCHES_DIR"], app.config["INBOX_DIR"])
+        except (ValueError, LookupError) as e:
+            flash(str(e.args[0]), "error")
+            return redirect(url_for("draft", batch=batch, sku=sku))
+        flash("Deleted %s." % sku, "ok")
+        return redirect(url_for("batch", batch=batch) if drafts.load(g.conn, batch) else url_for("drafts_index"))
 
     @app.route("/drafts/<batch>/<sku>/comps", methods=["POST"])
     @login_required

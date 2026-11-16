@@ -22,7 +22,7 @@ from . import (CONDITIONS, ITEMS_SQL, ITEM_SORTS, LOCKOUT_MINUTES, MAX_FAILED_SI
                USERS_SQL, _float, _item_filters, _parse_json, _password_mark, _sku, activity_rows, attention,
                change_user, count_tote, data_checks, draft_state, edit_changes, item_action, order_by, problems,
                scrap_plan, scrap_tote, ship, sign_in_failures, sync_ebay, answer_questions,
-               draft_batches, label_sheets, sticker_sheets, relist_candidates)
+               draft_batches, label_sheets, sticker_sheets, relist_candidates, scrap_batch, scrap_item)
 
 blueprint = Blueprint("api", __name__, url_prefix="/api/v1")
 
@@ -722,10 +722,71 @@ def capture_update_item(batch_id, sku):
     return err or jsonify({"batch": _batch_json(g.conn, batch_id)})
 
 
+def _may_delete():
+    if g.user["role"] not in ("admin", "lister"):
+        return error(403, "Only admins and listers can delete items and batches.")
+    return None
+
+
+def _deleted_json(plan):
+    return {"deleted": [r["sku"] for r in plan["items"]], "kept": [{"sku": r["sku"], "why": why} for r, why in plan["kept"]],
+            "batch_deleted": bool(plan["batches"])}
+
+
+def _scrap_call(fn, *args):
+    try:
+        return fn(g.conn, *args, "api", g.user["id"], g.batches_dir, current_app.config["INBOX_DIR"]), None
+    except LookupError as e:
+        return None, error(404, str(e.args[0]))
+    except ValueError as e:
+        return None, error(400, str(e))
+
+
 @blueprint.route("/batches/<int:batch_id>/items/<sku>", methods=["DELETE"])
 @token_required
 def capture_delete_item(batch_id, sku):
-    _, err = _capture_call(capture.delete_item, batch_id, _sku(sku), g.user["id"], batches_dir=g.batches_dir)
+    """Delete an item started by mistake, with its photos. Its SKU isn't reused."""
+    sku = _sku(sku)
+    if not g.conn.execute("SELECT 1 FROM drafts WHERE sku = ? AND batch_id = ?", (sku, batch_id)).fetchone():
+        return error(404, "%s isn't in that batch." % sku)
+    _, err = _scrap_call(scrap_item, sku)
+    return err or ("", 204)
+
+
+@blueprint.route("/batches/<int:batch_id>", methods=["DELETE"])
+@token_required
+def batch_delete(batch_id):
+    """Delete a batch (a tote's shoot): its never-listed items with drafts and photos, then the batch.
+    Published items stay. Listers and admins. -> {"deleted": [SKUs], "kept": [{"sku", "why"}], "batch_deleted"}"""
+    denied = _may_delete()
+    if denied:
+        return denied
+    plan, err = _scrap_call(scrap_batch, batch_id)
+    return err or jsonify(_deleted_json(plan))
+
+
+@blueprint.route("/drafts/batches/<name>", methods=["DELETE"])
+@token_required
+def drafts_batch_delete(name):
+    """The same as DELETE /batches/{id}, by the batch's name (as the drafts list gives it)."""
+    denied = _may_delete()
+    if denied:
+        return denied
+    row = g.conn.execute("SELECT id FROM batches WHERE name = ?", (name,)).fetchone()
+    if row is None:
+        return error(404, "No batch %s." % name)
+    plan, err = _scrap_call(scrap_batch, row["id"])
+    return err or jsonify(_deleted_json(plan))
+
+
+@blueprint.route("/drafts/<sku>", methods=["DELETE"])
+@token_required
+def draft_delete(sku):
+    """Delete one never-listed item and its draft and photos. Listers and admins."""
+    denied = _may_delete()
+    if denied:
+        return denied
+    _, err = _scrap_call(scrap_item, _sku(sku))
     return err or ("", 204)
 
 

@@ -815,7 +815,9 @@ assert api_c.delete(PH % (cbid, sku1, "aaaaaaaa-2"), headers=H).status_code == 2
 # an item started by mistake
 sku3 = api_c.post("/api/v1/batches/%d/items" % cbid, headers=H).get_json()["sku"]
 assert api_c.delete("/api/v1/batches/%d/items/%s" % (cbid, sku3), headers=H).status_code == 204
-cdb = db.connect(S + "/ebay.db"); assert cdb.execute("SELECT status FROM items WHERE sku = ?", (sku3,)).fetchone()[0] == "SKIPPED"
+cdb = db.connect(S + "/ebay.db"); assert cdb.execute("SELECT 1 FROM items WHERE sku = ?", (sku3,)).fetchone() is None, "really deleted"
+assert cdb.execute("SELECT user_id FROM events WHERE entity_id = ? AND action = 'scrapped'", (sku3,)).fetchone()[0] == 1
+assert int(db.next_sku(cdb)[3:]) > int(sku3[3:]), "its SKU isn't handed out again"
 row = cdb.execute("SELECT i.status, l.code FROM items i JOIN locations l ON l.id = i.location_id WHERE sku = ?", (sku1,)).fetchone()
 assert tuple(row) == ("PENDING", "Q9"), tuple(row)
 assert cdb.execute("SELECT user_id FROM events WHERE entity_id = ? ORDER BY id LIMIT 1", (sku1,)).fetchone()[0] == 1, "who started it"
@@ -1074,6 +1076,39 @@ check(c.get("/totes/Z9/scrap"), has=["Nothing in Z9 can be scrapped"])
 r = api_c.post("/api/v1/totes/Z9/scrap", headers=H, json={"confirm": "Z9"})
 assert r.status_code == 400 and "Nothing in Z9" in r.get_json()["error"]["message"]
 assert api_c.post("/api/v1/totes/Z9/scrap", headers=H, json={}).status_code == 400
+
+# --- deleting a batch or one item (a test or a mistake): never-listed items only ---
+db8 = api_c.post("/api/v1/batches", headers=H, json={"tote": "Z8"}).get_json()["batch"]
+y1 = api_c.post("/api/v1/batches/%d/items" % db8["id"], headers=H).get_json()["sku"]
+y2 = api_c.post("/api/v1/batches/%d/items" % db8["id"], headers=H).get_json()["sku"]
+api_c.put(PH % (db8["id"], y1, "ffffffff-1"), headers={**H, "Content-Type": "image/jpeg"}, data=JPG)
+y1_photo = os.path.join(S, "batches", db8["name"], "photos", drafts.get(fresh(), y1)[1]["photos"][0])
+assert os.path.isfile(y1_photo)
+assert api_c.delete("/api/v1/drafts/" + y1, headers=shp).status_code == 403, "shippers can't delete"
+assert api_c.delete("/api/v1/batches/%d" % db8["id"], headers=shp).status_code == 403
+assert api_c.delete("/api/v1/drafts/" + y1, headers=H).status_code == 204
+assert fresh().execute("select count(*) from items where sku = ?", (y1,)).fetchone()[0] == 0 and not os.path.exists(y1_photo)
+assert fresh().execute("select 1 from batches where id = ?", (db8["id"],)).fetchone(), "deleting an item keeps its batch"
+r = api_c.delete("/api/v1/batches/%d" % db8["id"], headers=H).get_json()
+assert r == {"deleted": [y2], "kept": [], "batch_deleted": True}, r
+assert fresh().execute("select 1 from batches where id = ?", (db8["id"],)).fetchone() is None
+assert not os.path.exists(os.path.join(S, "batches", db8["name"]))
+assert api_c.delete("/api/v1/batches/%d" % db8["id"], headers=H).status_code == 404
+assert api_c.delete("/api/v1/drafts/batches/nope", headers=H).status_code == 404
+listed_sku = fresh().execute("select sku from items where status = 'LISTED' limit 1").fetchone()[0]
+r = api_c.delete("/api/v1/drafts/" + listed_sku, headers=H)
+assert r.status_code == 400 and "can't be deleted" in r.get_json()["error"]["message"], r.data
+# the website: a batch with a published draft keeps that one
+b1 = drafts.load(fresh(), "batch1")["items"]
+published_skus = [i["sku"] for i in b1 if i.get("published", {}).get("production") or
+                  fresh().execute("select 1 from listings where sku = ?", (i["sku"],)).fetchone()]
+assert published_skus, "batch1 has published drafts"
+check(c.get("/drafts/batch1"), has=["Delete batch"])
+assert sam.post("/drafts/batch1/delete", data={"csrf": stok}).status_code in (302, 200), "listers may delete"
+r = c.post("/drafts/batch1/delete", data={"csrf": tok}, follow_redirects=True)
+for sku in published_skus:
+    assert fresh().execute("select 1 from items where sku = ?", (sku,)).fetchone(), sku + " was published, so it stays"
+assert fresh().execute("select 1 from batches where name = 'batch1'").fetchone(), "a batch with published items stays"
 
 c.post("/logout", data={"csrf": tok}); assert c.get("/").status_code == 302
 print("all checks passed")

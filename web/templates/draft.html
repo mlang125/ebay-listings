@@ -126,6 +126,13 @@
   </p>
   </fieldset>
 </form>
+{% if not published and can_resolve %}
+<form method="post" action="{{ url_for('draft_delete', batch=batch, sku=item.sku) }}" class="noprint"
+      onsubmit="return confirm('Delete {{ item.sku }}, its draft and its photos? This can\'t be undone.')">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button class="danger">Delete this item</button>
+</form>
+{% endif %}
 <script>
   document.querySelectorAll('.counter').forEach(function (c) {
     var input = document.getElementById(c.dataset.for);

@@ -68,6 +68,39 @@ struct PublishReply: Codable { let messages: [String]; let notReady: [String: [S
 
 let titleMax = 80
 
+struct DeleteReply: Codable { struct Kept: Codable { let sku: String; let why: String }; let deleted: [String]; let kept: [Kept]; let batchDeleted: Bool }
+
+func deletedMessage(_ r: DeleteReply, _ what: String) -> String {
+    "Deleted \(r.deleted.count) item\(r.deleted.count == 1 ? "" : "s") from \(what)."
+        + (r.kept.isEmpty ? "" : " Kept (already listed): " + r.kept.map(\.sku).joined(separator: ", ") + ".")
+}
+
+/// Swipe either way to delete, then confirm. Only for listers and admins (the server checks too).
+struct SwipeToDelete: ViewModifier {
+    @EnvironmentObject var session: Session
+    let title: String
+    let message: String
+    let delete: () -> Void
+    @State private var asking = false
+    func body(content: Content) -> some View {
+        if ["admin", "lister"].contains(session.user?.role ?? "") {
+            content
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) { Button("Delete", role: .destructive) { asking = true } }
+                .swipeActions(edge: .leading, allowsFullSwipe: false) { Button("Delete", role: .destructive) { asking = true } }
+                .confirmationDialog(title, isPresented: $asking, titleVisibility: .visible) {
+                    Button("Delete", role: .destructive, action: delete)
+                } message: { Text(message) }
+        } else {
+            content
+        }
+    }
+}
+extension View {
+    func swipeToDelete(_ title: String, _ message: String, delete: @escaping () -> Void) -> some View {
+        modifier(SwipeToDelete(title: title, message: message, delete: delete))
+    }
+}
+
 func stateColor(_ state: String) -> Color {
     switch state {
     case "ready": return .green
@@ -82,6 +115,7 @@ struct DraftsSection: View {
     @EnvironmentObject var session: Session
     @State private var batches: [DraftBatchSummary] = []
     @State private var problem: String?
+    @State private var done: String?
     let reloadKey: Int
 
     var waiting: [DraftBatchSummary] { batches.filter { $0.open > 0 } }
@@ -90,13 +124,27 @@ struct DraftsSection: View {
         Section {
             ProblemRow(text: problem)
             if waiting.isEmpty { Text("No drafts waiting.").foregroundStyle(.secondary) }
-            ForEach(waiting) { b in NavigationLink { DraftBatchView(name: b.name) } label: { DraftBatchLabel(batch: b) } }
+            if let done { Text(done).foregroundStyle(.green).font(.callout) }
+            ForEach(waiting) { b in
+                NavigationLink { DraftBatchView(name: b.name) } label: { DraftBatchLabel(batch: b) }
+                    .swipeToDelete("Delete \(b.name)?", "Every item in it that was never listed is deleted, with its draft and photos. Published items stay. This can't be undone.") {
+                        Task { await delete(b.name) }
+                    }
+            }
             NavigationLink("All drafted batches") { AllDraftBatches(batches: batches) }.font(.callout)
         } header: { Text("Drafts to review") }
         .task(id: reloadKey) { await load() }
     }
 
     func load() async { problem = await session.run { batches = try await API.shared.get("/drafts", as: DraftBatchesReply.self).batches } }
+
+    func delete(_ name: String) async {
+        problem = await session.run {
+            let r: DeleteReply = try await API.shared.send("DELETE", "/drafts/batches/" + API.part(name))
+            done = deletedMessage(r, name)
+        }
+        await load()
+    }
 }
 
 struct DraftBatchLabel: View {
@@ -139,24 +187,10 @@ struct DraftBatchView: View {
             ProblemRow(text: problem)
             ForEach(messages, id: \.self) { Text($0).font(.callout) }
             ForEach(rows) { r in
-                NavigationLink { DraftEditor(sku: r.sku) } label: {
-                    HStack(spacing: 10) {
-                        if let p = r.photo { AuthImage(path: p).frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 6)) }
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(r.sku).font(.caption.monospaced())
-                                Text(r.state).font(.caption).foregroundStyle(stateColor(r.state))
-                                Spacer()
-                                if let p = r.price { Text(money(p)).font(.caption) }
-                            }
-                            Text(r.title ?? "(not drafted yet)").lineLimit(2)
-                            if r.state == "needs work", let first = r.problems.first {
-                                Text(r.problems.count > 1 ? "\(first) (+\(r.problems.count - 1) more)" : first)
-                                    .font(.caption).foregroundStyle(.orange).lineLimit(1)
-                            }
-                        }
+                draftRow(r)
+                    .swipeToDelete("Delete \(r.sku)?", "The item, its draft and its photos are deleted. This can't be undone.") {
+                        Task { await deleteItem(r.sku) }
                     }
-                }
             }
         }
         .navigationTitle(name)
@@ -172,8 +206,45 @@ struct DraftBatchView: View {
         .task { await load() }
     }
 
+    func deleteItem(_ sku: String) async {
+        problem = await session.run {
+            try await API.shared.sendNoReply("DELETE", "/drafts/" + API.part(sku))
+            messages = ["Deleted \(sku)."]
+        }
+        await load()
+    }
+
+    func draftRow(_ r: DraftRow) -> some View {
+        NavigationLink { DraftEditor(sku: r.sku) } label: {
+            HStack(spacing: 10) {
+                if let p = r.photo { AuthImage(path: p).frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 6)) }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(r.sku).font(.caption.monospaced())
+                        Text(r.state).font(.caption).foregroundStyle(stateColor(r.state))
+                        Spacer()
+                        if let p = r.price { Text(money(p)).font(.caption) }
+                    }
+                    Text(r.title ?? "(not drafted yet)").lineLimit(2)
+                    if r.state == "needs work", let first = r.problems.first {
+                        Text(r.problems.count > 1 ? "\(first) (+\(r.problems.count - 1) more)" : first)
+                            .font(.caption).foregroundStyle(.orange).lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
     func load() async {
-        problem = await session.run { rows = try await API.shared.get("/drafts/batches/" + API.part(name), as: DraftBatchReply.self).items }
+        do {
+            rows = try await API.shared.get("/drafts/batches/" + API.part(name), as: DraftBatchReply.self).items
+            problem = nil
+        } catch let e as APIError where e.status == 404 {
+            rows = []  // its last item was deleted
+            problem = nil
+        } catch {
+            problem = await session.run { throw error }
+        }
     }
 
     func publish() async {

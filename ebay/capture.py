@@ -191,18 +191,6 @@ def delete_photo(conn, batch_id, sku, client_id, user, batches_dir=None):
     return True
 
 
-def delete_item(conn, batch_id, sku, user, batches_dir=None):
-    """Drop an item started by mistake. Its SKU isn't reused; the item is kept as SKIPPED for the record."""
-    batch = _open(conn, batch_id)
-    item = _draft(conn, batch, sku)
-    for photo in item["photos"]:
-        path = os.path.join(_dir(batches_dir, batch["name"]), photo)
-        if os.path.exists(path):
-            os.remove(path)
-    conn.execute("DELETE FROM drafts WHERE sku = ?", (sku,))
-    db.set_status(conn, sku, "SKIPPED", "api", user, data={"note": "deleted while shooting %s" % batch["name"]})
-
-
 def finish_batch(conn, batch_id, user):
     """The tote is done. Items can still get photos and notes until they're drafted, but no new items."""
     batch = _open(conn, batch_id)

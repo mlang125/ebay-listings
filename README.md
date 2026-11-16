@@ -134,6 +134,8 @@ then shoot item after item (each gets its SKU at once), add a note of quick tags
 the tote, and press Create drafts. Tap the tote's name while shooting to write a *tote note* once for every
 item in it (handy when a tote is mostly one kind of thing); an item's own note wins where they disagree. Claude drafts the items in the background (about $0.10 each with
 Opus); review them in the app (Drafts to review, at the top of the Shoot tab) or on the website's Drafts page.
+Swipe a batch or an item to delete it (tests and mistakes): everything that was never listed goes, with its
+drafts and photos; published items stay. The website has Delete batch and Delete this item buttons for the same.
 The app does everything the website does: drafts (edit, answer questions, price check, publish), items and
 totes (select several and act on them, combine, scrap), a scanner for tote labels and SKU stickers, checks, the
 listing check, relists, shipping, sales, activity and people, and AirPrint for labels and stickers. The app signs in with a name and password

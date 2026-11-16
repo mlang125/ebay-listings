@@ -11,6 +11,13 @@
     <button class="primary">Publish {{ ready|length }} ready</button>
   </form>
   {% endif %}
+  {% if g.user.role in ('admin', 'lister') %}
+  <form method="post" action="{{ url_for('batch_delete', batch=batch) }}"
+        onsubmit="return confirm('Delete batch {{ batch }}: every item in it that was never listed, with its draft and photos? Published items stay. This can\'t be undone.')">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="danger">Delete batch</button>
+  </form>
+  {% endif %}
 </div>
 <div class="drafts">
   {% for r in rows %}

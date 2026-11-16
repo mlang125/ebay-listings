@@ -16,6 +16,7 @@ struct CaptureHomeView: View {
     @State private var busy = false
     @State private var reloads = 0
     @State private var openDraft: String?
+    @State private var deleted: String?
 
     var open: [Batch] { batches.filter { $0.finishedAt == nil } }
     var toDraft: [Batch] { batches.filter { $0.finishedAt != nil && $0.items.contains { !$0.drafted && !$0.photos.isEmpty } } }
@@ -26,6 +27,7 @@ struct CaptureHomeView: View {
             List {
                 ProblemRow(text: problem)
                 ProblemRow(text: uploads.problem)
+                if let deleted { Text(deleted).foregroundStyle(.green).font(.callout) }
                 DraftsSection(reloadKey: reloads)
                 Section("New tote") {
                     TextField(nextFree.isEmpty ? "Tote" : "Tote (next free: \(nextFree))", text: $tote)
@@ -37,6 +39,9 @@ struct CaptureHomeView: View {
                     Section("Still shooting") {
                         ForEach(open) { b in
                             Button { shooting = b } label: { BatchRow(batch: b) }.foregroundStyle(.primary)
+                                .swipeToDelete("Delete the \(b.tote ?? "") shoot?", "This shoot and all its items and photos are deleted. The tote code stays. This can't be undone.") {
+                                    Task { await deleteBatch(b) }
+                                }
                         }
                     }
                 }
@@ -49,6 +54,9 @@ struct CaptureHomeView: View {
                                     BatchRow(batch: b)
                                 }
                             }.foregroundStyle(.primary)
+                            .swipeToDelete("Delete the \(b.tote ?? "") shoot?", "Its items and photos are deleted before anything is drafted. The tote code stays. This can't be undone.") {
+                                Task { await deleteBatch(b) }
+                            }
                         }
                         Button("CREATE DRAFTS (\(chosenCount) item\(chosenCount == 1 ? "" : "s"), about \(money(Double(chosenCount) * 0.10)))") {
                             Task { await createDrafts() }
@@ -87,6 +95,16 @@ struct CaptureHomeView: View {
             openDraft = sku
         }
         #endif
+    }
+
+    func deleteBatch(_ b: Batch) async {
+        problem = await session.run {
+            let r: DeleteReply = try await API.shared.send("DELETE", "/batches/\(b.id)")
+            r.deleted.forEach { sku in UploadQueue.shared.pending(for: sku).forEach { UploadQueue.shared.drop($0.clientId) } }
+            chosen.remove(b.id)
+            deleted = deletedMessage(r, "the \(b.tote ?? b.name) shoot")
+        }
+        await load()
     }
 
     func start() async {

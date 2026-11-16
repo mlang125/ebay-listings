@@ -90,7 +90,8 @@ belong to their item from the moment they're taken, so nothing has to be split o
 | PUT | /batches/{id}/items/{sku}/photos/{client_id} | Upload one photo: the body is the image (`Content-Type` `image/jpeg` or `image/png`; convert HEIC first, the drafter can't read it), or multipart with a `photo` field. `client_id` is 8-64 letters, digits or dashes (a UUID), so a retry from the offline queue never duplicates: 201 when added, 200 when it was already there. Max 30 MB |
 | DELETE | /batches/{id}/items/{sku}/photos/{client_id} | Remove one photo |
 | PATCH | /batches/{id}/items/{sku} | `{"note": {...}}` and/or `{"photos": [...]}` (all of the item's photo files, in the new order) |
-| DELETE | /batches/{id}/items/{sku} | Drop an item started by mistake (kept as SKIPPED for the record) |
+| DELETE | /batches/{id}/items/{sku} | Delete an item started by mistake, with its photos (its SKU isn't reused) |
+| DELETE | /batches/{id} | Listers and admins: delete a batch (still being shot, finished or drafted): every item in it that was never listed, with drafts and photos, then the batch once it's empty. Published items stay. The tote code isn't touched -> `{"deleted": [SKUs], "kept": [{"sku", "why"}], "batch_deleted"}` |
 | POST | /batches/{id}/finish | The tote is done: no new items, but its items can still be fixed until they're drafted |
 | GET | /note-tags | `{"recent": [...], "standard": [...]}`: this person's most used tags, then the standard list |
 | GET | /photos/{batch}/{file} | A photo (the `url` given with each photo; needs the token) |
@@ -101,6 +102,8 @@ belong to their item from the moment they're taken, so nothing has to be split o
 | GET | /drafts/batches/{name} | One batch's drafts in order: `{"name", "tote", "items": [{"sku", "title", "price", "state", "problems", "photo"}]}` |
 | GET | /drafts/{sku} | A draft: `{"sku", "batch", "version", "state", "problems", "draft": {...}, "photos", "conditions": [{"value", "label"}]}`. `state` is `ready`, `needs work`, `skipped` or `published`; `problems` say what stops it being ready |
 | POST | /drafts/{sku}/comps | Update the price estimate from similar live eBay listings (read only); saved on the draft as `comps` -> the draft |
+| DELETE | /drafts/batches/{name} | The same as DELETE /batches/{id}, by name |
+| DELETE | /drafts/{sku} | Listers and admins: delete one never-listed item with its draft and photos -> 204 (400 says why if it was listed or sold) |
 | PATCH | /drafts/{sku} | Any of `title`, `price`, `condition`, `condition_description`, `category_id`, `description`, `aspects` (`{name: [values]}`), `needs_check` (list), `comp_query`, `package` (`{weight_oz, length_in, width_in, height_in}`), `skip` (a reason, or null), plus the `version` you loaded. If someone saved since: 409 with `current`, nothing overwritten |
 | POST | /drafts/{sku}/answers | `{"version": 3, "answers": [{"question": "Is it sealed?", "answer": "yes"}]}` Claude rewrites title, condition, condition notes, description and item specifics to match (one text-only request, a few cents; listers and admins). Answered questions close; the reply is the draft plus `changed` and `summary`. 409 + `current` if someone saved since |
 | POST | /drafts/publish | `{"skus": [...]}` List ready drafts on eBay; listers and admins only -> `{"messages", "not_ready": {sku: [problems]}}`. While eBay read-only mode is on, 502 `read_only` |
