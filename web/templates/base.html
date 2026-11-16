@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  {% if g.user %}
+  {% if g.user and not printing %}
   <nav class="top">
     <a href="{{ url_for('home') }}" class="brand"{% if section == 'home' %} aria-current="page"{% endif %}>Listings</a>
     <a href="{{ url_for('drafts_index') }}"{% if section == 'drafts' %} aria-current="page"{% endif %}>Drafts</a>

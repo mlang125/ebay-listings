@@ -13,15 +13,16 @@ import re
 import secrets
 import threading
 
-from flask import Blueprint, current_app, g, jsonify, request, send_from_directory, url_for
+from flask import Blueprint, current_app, g, jsonify, render_template, request, send_from_directory, url_for
 from werkzeug.security import check_password_hash
 
-from ebay import api as ebay_api, capture, config, db, drafts, jobs, listings, orders, sales, trading
+from ebay import api as ebay_api, capture, comps, config, db, drafts, jobs, listings, orders, sales, trading
 
 from . import (CONDITIONS, ITEMS_SQL, ITEM_SORTS, LOCKOUT_MINUTES, MAX_FAILED_SIGN_INS, TITLE_MAX, TOTE_SORTS,
                USERS_SQL, _float, _item_filters, _parse_json, _password_mark, _sku, activity_rows, attention,
                change_user, count_tote, data_checks, draft_state, edit_changes, item_action, order_by, problems,
-               scrap_plan, scrap_tote, ship, sign_in_failures, sync_ebay, answer_questions)
+               scrap_plan, scrap_tote, ship, sign_in_failures, sync_ebay, answer_questions,
+               draft_batches, label_sheets, sticker_sheets, relist_candidates)
 
 blueprint = Blueprint("api", __name__, url_prefix="/api/v1")
 
@@ -388,6 +389,48 @@ def tote_checked(code):
     with g.conn:
         db.mark_checked(g.conn, code, "api", g.user["id"])
     return "", 204
+
+
+@blueprint.route("/relists")
+@token_required
+def relists():
+    """Cancelled, returned or ended items not yet linked to their relisting: `pairs` the server matched by
+    title (link each with /items/{sku}/relisted-as), and `unlinked`, the rest."""
+    pairs, titles, rows = relist_candidates(g.conn)
+    return jsonify({"pairs": [{"old": o, "new": n, "old_title": titles.get(o), "new_title": titles.get(n)} for o, n in pairs],
+                    "unlinked": [_item_json(r) for r in rows]})
+
+
+def _print_base():
+    return config.LABEL_URL or request.host_url.rstrip("/")
+
+
+@blueprint.route("/print/labels")
+@token_required
+def print_labels():
+    """Tote labels as a printable page (?codes=A5,A6), the same as the website's, for the phone to print."""
+    try:
+        codes = list(dict.fromkeys(db.check_code(c) for c in re.split(r"[\s,+]+", request.args.get("codes", "")) if c.strip()))
+    except ValueError as e:
+        return error(400, str(e))
+    if not codes:
+        return error(400, "Say which totes, e.g. ?codes=A5,A6.")
+    base = _print_base()
+    return render_template("labels.html", labels=label_sheets(g.conn, codes, base), base=base,
+                           label_url_set=bool(config.LABEL_URL), printing=True)
+
+
+@blueprint.route("/print/stickers")
+@token_required
+def print_stickers():
+    """SKU stickers as a printable page (?skus=MV-00920,MV-00921), the same as the website's."""
+    skus = list(dict.fromkeys(_sku(x) for x in re.split(r"[\s,]+", request.args.get("skus", "")) if x.strip()))
+    if not skus:
+        return error(400, "Say which SKUs, e.g. ?skus=MV-00920.")
+    made, unknown = sticker_sheets(g.conn, skus, _print_base())
+    if unknown:
+        return error(404, "Unknown SKU: %s." % ", ".join(unknown))
+    return render_template("stickers.html", stickers=made, skus=" ".join(skus), printing=True)
 
 
 @blueprint.route("/totes/consolidate", methods=["POST"])
@@ -790,7 +833,7 @@ PACKAGE = ("weight_oz", "length_in", "width_in", "height_in")
 def _draft_json(batch, item):
     data = {k: v for k, v in item.items() if not k.startswith("_")}
     return {"sku": item["sku"], "batch": batch, "version": item["_version"], "state": draft_state(item),
-            "problems": problems(item), "draft": data,
+            "problems": problems(item), "draft": data, "conditions": [{"value": v, "label": l} for v, l in CONDITIONS],
             "photos": [{"file": p, "url": url_for("api.photo", batch=batch, filename=p)} for p in item.get("photos", [])]}
 
 
@@ -852,6 +895,43 @@ def _load_draft(sku):
     if item is None:
         return None, None, error(404, "No draft for %s." % _sku(sku))
     return batch, item, None
+
+
+@blueprint.route("/drafts")
+@token_required
+def drafts_list():
+    """Every batch with drafts, newest first, with counts: ready, needs work, published, skipped."""
+    return jsonify({"batches": draft_batches(g.conn)})
+
+
+@blueprint.route("/drafts/batches/<name>")
+@token_required
+def drafts_batch(name):
+    """One batch's drafts in order, each with its state, problems, title, price and first photo."""
+    loaded = drafts.load(g.conn, name)
+    if loaded is None:
+        return error(404, "No drafts in batch %s." % name)
+    return jsonify({"name": name, "tote": loaded["tote"], "items": [
+        {"sku": i["sku"], "title": i.get("title"), "price": i.get("price"), "state": draft_state(i),
+         "problems": problems(i),
+         "photo": url_for("api.photo", batch=name, filename=i["photos"][0]) if i.get("photos") else None}
+        for i in loaded["items"]]})
+
+
+@blueprint.route("/drafts/<sku>/comps", methods=["POST"])
+@token_required
+def draft_comps(sku):
+    """Update the price estimate: similar live listings on eBay (read only), saved on the draft."""
+    batch, item, err = _load_draft(sku)
+    if err:
+        return err
+    messages = []
+    try:
+        comps.refresh_active(g.conn, batch, {item["sku"]}, log=messages.append, user=g.user["id"], actor="api")
+    except (ebay_api.EbayError, SystemExit) as e:
+        return error(502, "Couldn't get comps: %s" % e, "ebay_error")
+    batch, item = drafts.get(g.conn, item["sku"])
+    return jsonify(_draft_json(batch, item))
 
 
 @blueprint.route("/drafts/<sku>")

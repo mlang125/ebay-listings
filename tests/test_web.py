@@ -922,6 +922,29 @@ r = r.get_json()
 assert r["summary"] == "Set to new, sealed." and r["draft"]["needs_check"] == ["Which year?"] and "answers" in r["changed"], r
 assert api_c.post(DP + "/answers", headers=H, json={"version": v, "answers": [{"question": "Which year?", "answer": "1999"}]}).status_code == 409
 v = api_c.patch(DP, headers=H, json={"version": r["version"], "needs_check": [], "title": "Fixed title", "condition": "USED_GOOD"}).get_json()["version"]
+# drafts to review, price estimates, relists and printing, for the app
+ds = api_c.get("/api/v1/drafts", headers=H).get_json()["batches"]
+mine = next(b for b in ds if b["name"] == cb["name"])
+assert mine["tote"] == "Q9" and mine["total"] >= 2 and {"ready", "needs_work", "published", "skipped", "open"} <= set(mine), mine
+bi = api_c.get("/api/v1/drafts/batches/" + cb["name"], headers=H).get_json()
+row = next(i for i in bi["items"] if i["sku"] == sku1)
+assert row["title"] == "Fixed title" and row["state"] in ("ready", "needs work") and row["photo"].startswith("/api/v1/photos/"), row
+assert api_c.get("/api/v1/drafts/batches/nope", headers=H).status_code == 404
+d = api_c.get(DP, headers=H).get_json()
+assert {"value": "NEW", "label": "New"} in d["conditions"]
+before = len(calls)
+r = api_c.post(DP + "/comps", headers=H)
+assert r.status_code == 200 and calls[before:] == [("comps", {sku1}, 1)], (r.data, calls[before:])
+rl = api_c.get("/api/v1/relists", headers=H).get_json()
+assert isinstance(rl["pairs"], list) and isinstance(rl["unlinked"], list)
+html = api_c.get("/api/v1/print/labels?codes=Q9", headers=H)
+assert html.status_code == 200 and "Q9" in html.get_data(as_text=True) and "<svg" in html.get_data(as_text=True)
+assert 'class="top"' not in html.get_data(as_text=True), "no website menu on a page the app prints"
+assert api_c.get("/api/v1/print/labels", headers=H).status_code == 400
+assert api_c.get("/api/v1/print/labels?codes=Q9").status_code == 401, "printing needs the app's sign-in"
+html = api_c.get("/api/v1/print/stickers?skus=" + sku1, headers=H).get_data(as_text=True)
+assert sku1 in html and "<svg" in html
+assert api_c.get("/api/v1/print/stickers?skus=MV-99999", headers=H).status_code == 404
 assert api_c.post("/api/v1/drafts/publish", headers=shp, json={"skus": [sku1]}).status_code == 403
 calls.clear()
 r = api_c.post("/api/v1/drafts/publish", headers=H, json={"skus": [sku1, sku2]}).get_json()

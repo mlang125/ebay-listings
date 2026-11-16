@@ -615,6 +615,53 @@ def scrap_tote(conn, code, actor, user, batches_dir, inbox_dir):
     return plan
 
 
+def draft_batches(conn):
+    """Every batch that has drafts, newest first, with how many items are ready, need work or are published."""
+    out = []
+    for name in drafts.batch_names(conn):
+        batch_drafts = drafts.load(conn, name)
+        states = [draft_state(i) for i in batch_drafts["items"]]
+        out.append({
+            "name": name,
+            "tote": batch_drafts["tote"],
+            "total": len(states),
+            "ready": states.count("ready"),
+            "needs_work": states.count("needs work"),
+            "published": states.count("published"),
+            "skipped": states.count("skipped"),
+            "open": states.count("ready") + states.count("needs work"),
+        })
+    return out
+
+
+def label_sheets(conn, codes, base):
+    """Tote labels to print: each tote's code, its page's address and that address as a QR code."""
+    return [{"code": c, "url": base + url_for("tote", code=c), "qr": _qr_svg(base + url_for("tote", code=c)),
+             "count": len(db.on_hand(conn, c))} for c in codes]
+
+
+def sticker_sheets(conn, skus, base):
+    """SKU stickers to print: (stickers, unknown SKUs). Each has the SKU, a short title and a QR code."""
+    rows = {r["sku"]: r for r in conn.execute(
+        "SELECT i.sku, i.title, l.code AS tote FROM items i LEFT JOIN locations l ON l.id = i.location_id"
+        " WHERE i.sku IN (%s)" % ",".join("?" * len(skus)), skus)} if skus else {}
+    made = [{"sku": s, "title": rows[s]["title"] or "", "tote": rows[s]["tote"],
+             "qr": _qr_svg(base + url_for("item", sku=s))} for s in skus if s in rows]
+    return made, [s for s in skus if s not in rows]
+
+
+def relist_candidates(conn):
+    """(suggested [(old, new)] pairs, titles by SKU, other unlinked cancelled/returned/ended items)."""
+    pairs = db.suggest_relists(conn)
+    suggested = {old for old, _ in pairs}
+    titles = dict(conn.execute("SELECT sku, title FROM items WHERE sku IN (%s)" % ",".join("?" * len(pairs) * 2),
+                               [x for p in pairs for x in p]).fetchall()) if pairs else {}
+    rows = [r for r in conn.execute(
+        ITEMS_SQL + " WHERE i.status IN (?, ?, ?) AND i.relisted_as IS NULL ORDER BY l.code IS NULL, l.code, i.sku",
+        db.RELISTABLE) if r["sku"] not in suggested]
+    return pairs, titles, rows
+
+
 def sync_ebay(conn, user):
     """"Get new orders": the order sync, then items whose listing ended unsold on eBay become ENDED.
     Reads eBay only. If the ended check fails the orders still count; its error comes back as ended_error."""
@@ -768,20 +815,7 @@ def _routes(app):
     # --- drafts ---
 
     def _batch_summaries():
-        out = []
-        for name in drafts.batch_names(g.conn):
-            batch_drafts = drafts.load(g.conn, name)
-            states = [draft_state(i) for i in batch_drafts["items"]]
-            out.append({
-                "name": name,
-                "tote": batch_drafts["tote"],
-                "total": len(states),
-                "ready": states.count("ready"),
-                "needs_work": states.count("needs work"),
-                "published": states.count("published"),
-                "open": states.count("ready") + states.count("needs work"),
-            })
-        return out
+        return draft_batches(g.conn)
 
     @app.route("/drafts")
     @login_required
@@ -1238,13 +1272,7 @@ def _routes(app):
                     db.link_relist(g.conn, old, new, "web", g.user["id"])
             flash("Linked %d relisted items." % len(pairs), "ok")
             return redirect(url_for("relists"))
-        pairs = db.suggest_relists(g.conn)
-        suggested = {old for old, _ in pairs}
-        titles = dict(g.conn.execute("SELECT sku, title FROM items WHERE sku IN (%s)" % ",".join("?" * len(pairs) * 2),
-                                     [s for p in pairs for s in p]).fetchall()) if pairs else {}
-        rows = [r for r in g.conn.execute(
-            ITEMS_SQL + " WHERE i.status IN (?, ?, ?) AND i.relisted_as IS NULL ORDER BY l.code IS NULL, l.code, i.sku",
-            db.RELISTABLE) if r["sku"] not in suggested]
+        pairs, titles, rows = relist_candidates(g.conn)
         return render_template("relists.html", pairs=pairs, titles=titles, rows=rows)
 
     @app.route("/totes")
@@ -1353,9 +1381,8 @@ def _routes(app):
         if not codes:
             codes = sorted(db.totes_in_use(g.conn), key=lambda c: (c in db.PLACES, c[0], int(c[1:]) if c[1:].isdigit() else 0))
         base = config.LABEL_URL or request.host_url.rstrip("/")
-        made = [{"code": c, "url": base + url_for("tote", code=c), "qr": _qr_svg(base + url_for("tote", code=c)),
-                 "count": len(db.on_hand(g.conn, c))} for c in codes]
-        return render_template("labels.html", labels=made, base=base, label_url_set=bool(config.LABEL_URL))
+        return render_template("labels.html", labels=label_sheets(g.conn, codes, base), base=base,
+                               label_url_set=bool(config.LABEL_URL))
 
     @app.route("/stickers")
     @login_required
@@ -1363,15 +1390,9 @@ def _routes(app):
         """Small SKU stickers (2.25 x 1.25 in): the SKU, a short title and a QR code that opens the item."""
         skus = list(dict.fromkeys(_sku(s) for s in request.args.getlist("sku")
                                   + re.split(r"[\s,]+", request.args.get("skus", "")) if s.strip()))
-        rows = {r["sku"]: r for r in g.conn.execute(
-            "SELECT i.sku, i.title, l.code AS tote FROM items i LEFT JOIN locations l ON l.id = i.location_id"
-            " WHERE i.sku IN (%s)" % ",".join("?" * len(skus)), skus)} if skus else {}
-        unknown = [s for s in skus if s not in rows]
+        made, unknown = sticker_sheets(g.conn, skus, config.LABEL_URL or request.host_url.rstrip("/"))
         if unknown:
             flash("Unknown SKU: %s." % ", ".join(unknown), "error")
-        base = config.LABEL_URL or request.host_url.rstrip("/")
-        made = [{"sku": s, "title": rows[s]["title"] or "", "tote": rows[s]["tote"],
-                 "qr": _qr_svg(base + url_for("item", sku=s))} for s in skus if s in rows]
         return render_template("stickers.html", stickers=made, skus=" ".join(skus))
 
     @app.route("/totes/<code>/count", methods=["GET", "POST"])

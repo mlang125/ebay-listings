@@ -59,6 +59,9 @@ app should show its sign-in screen. Failed sign-ins count toward the same lockou
 | POST | /totes/{code}/checked | Record that someone went through the tote -> 204 |
 | GET | /totes/{code}/scrap | Admins: what scrapping the tote would do -> `{"items": [never-listed items that would be deleted], "batches": [photo batches that would go], "kept": [items that stay, each with "why"]}`. Changes nothing |
 | POST | /totes/{code}/scrap | Admins: `{"confirm": "A5"}` (the tote's code) deletes those items with their drafts and photos, and the emptied batches. Published items stay. Can't be undone -> the same shape as the GET |
+| GET | /relists | Cancelled, returned or ended items not linked to their relisting yet: `{"pairs": [{"old", "new", "old_title", "new_title"}] (matched by title; link with /items/{sku}/relisted-as), "unlinked": [items]}` |
+| GET | /print/labels | `?codes=A5,A6` Tote labels as a printable HTML page (4x6, code and QR code), for the app to print |
+| GET | /print/stickers | `?skus=MV-00920,MV-00921` SKU stickers as a printable HTML page (2.25x1.25 in) |
 | POST | /totes/consolidate | `{"codes": ["B4", "C6"], "into": "B4"}` (no `into` = next free tote). Refuses a tote that has items unless it's listed -> `{"into", "moved"}` |
 | POST | /totes/{code}/split | `{"plan": {"MV-00012": "C3"}}` Send items from this tote to others |
 
@@ -94,7 +97,10 @@ belong to their item from the moment they're taken, so nothing has to be split o
 | POST | /batches/drafts | `{"batches": [41, 42], "model": "opus"}` Create drafts with Claude in the background, for finished batches; listers and admins only -> 202 `{"job", "estimate_usd", "no_photos": [SKUs left out]}`. About $0.10 an item with Opus; at most 300 items per job |
 | GET | /jobs/{id} | Progress: `{"job": {"status", "done", "total", "errors": [{"sku", "error"}], "cost_usd", ...}}`. Status is `queued`, `running`, `done`, `failed` or `interrupted` (the server restarted: start the same batches again, drafted items are skipped) |
 | GET | /jobs | The last 20 jobs |
-| GET | /drafts/{sku} | A draft: `{"sku", "batch", "version", "state", "problems", "draft": {...}, "photos"}`. `state` is `ready`, `needs work`, `skipped` or `published`; `problems` say what stops it being ready |
+| GET | /drafts | Every batch with drafts, newest first: `{"batches": [{"name", "tote", "total", "ready", "needs_work", "published", "skipped", "open"}]}` |
+| GET | /drafts/batches/{name} | One batch's drafts in order: `{"name", "tote", "items": [{"sku", "title", "price", "state", "problems", "photo"}]}` |
+| GET | /drafts/{sku} | A draft: `{"sku", "batch", "version", "state", "problems", "draft": {...}, "photos", "conditions": [{"value", "label"}]}`. `state` is `ready`, `needs work`, `skipped` or `published`; `problems` say what stops it being ready |
+| POST | /drafts/{sku}/comps | Update the price estimate from similar live eBay listings (read only); saved on the draft as `comps` -> the draft |
 | PATCH | /drafts/{sku} | Any of `title`, `price`, `condition`, `condition_description`, `category_id`, `description`, `aspects` (`{name: [values]}`), `needs_check` (list), `comp_query`, `package` (`{weight_oz, length_in, width_in, height_in}`), `skip` (a reason, or null), plus the `version` you loaded. If someone saved since: 409 with `current`, nothing overwritten |
 | POST | /drafts/{sku}/answers | `{"version": 3, "answers": [{"question": "Is it sealed?", "answer": "yes"}]}` Claude rewrites title, condition, condition notes, description and item specifics to match (one text-only request, a few cents; listers and admins). Answered questions close; the reply is the draft plus `changed` and `summary`. 409 + `current` if someone saved since |
 | POST | /drafts/publish | `{"skus": [...]}` List ready drafts on eBay; listers and admins only -> `{"messages", "not_ready": {sku: [problems]}}`. While eBay read-only mode is on, 502 `read_only` |
