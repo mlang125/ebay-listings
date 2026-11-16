@@ -108,7 +108,10 @@ struct ConfirmDeletes: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environmentObject(asker)
-            .alert(asker.pending?.title ?? "", isPresented: Binding(get: { asker.pending != nil }, set: { if !$0 { asker.pending = nil } }),
+            // SwiftUI clears this while it's redrawing; changing shared state then is what "Publishing changes
+            // from within view updates" warns about, so the change waits for the redraw to finish.
+            .alert(asker.pending?.title ?? "", isPresented: Binding(get: { asker.pending != nil },
+                                                                    set: { shown in if !shown { DispatchQueue.main.async { asker.pending = nil } } }),
                    presenting: asker.pending) { p in
                 Button("Delete", role: .destructive) { p.action() }
                 Button("Cancel", role: .cancel) {}
