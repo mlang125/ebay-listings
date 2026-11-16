@@ -75,27 +75,49 @@ func deletedMessage(_ r: DeleteReply, _ what: String) -> String {
         + (r.kept.isEmpty ? "" : " Kept (already listed): " + r.kept.map(\.sku).joined(separator: ", ") + ".")
 }
 
-/// Swipe either way to delete, then confirm. Only for listers and admins (the server checks too).
+/// The one pending "are you sure?" for a screen. Rows only ask; the screen shows a single alert. (A dialog
+/// on each row was dismissed as soon as the swipe closed and the row redrew.)
+@MainActor
+final class DeleteAsk: ObservableObject {
+    struct Pending: Identifiable { let id = UUID(); let title: String; let message: String; let action: () -> Void }
+    @Published var pending: Pending?
+    func ask(_ title: String, _ message: String, _ action: @escaping () -> Void) { pending = Pending(title: title, message: message, action: action) }
+}
+
+/// Swipe either way to delete; the screen asks to confirm. Only for listers and admins (the server checks too).
 struct SwipeToDelete: ViewModifier {
     @EnvironmentObject var session: Session
+    @EnvironmentObject var asker: DeleteAsk
     let title: String
     let message: String
     let delete: () -> Void
-    @State private var asking = false
     func body(content: Content) -> some View {
         if ["admin", "lister"].contains(session.user?.role ?? "") {
             content
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) { Button("Delete", role: .destructive) { asking = true } }
-                .swipeActions(edge: .leading, allowsFullSwipe: false) { Button("Delete", role: .destructive) { asking = true } }
-                .confirmationDialog(title, isPresented: $asking, titleVisibility: .visible) {
-                    Button("Delete", role: .destructive, action: delete)
-                } message: { Text(message) }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) { Button("Delete", role: .destructive) { asker.ask(title, message, delete) } }
+                .swipeActions(edge: .leading, allowsFullSwipe: false) { Button("Delete", role: .destructive) { asker.ask(title, message, delete) } }
         } else {
             content
         }
     }
 }
+
+/// Put on a screen's list: the single confirmation its swipe-to-delete rows ask for.
+struct ConfirmDeletes: ViewModifier {
+    @ObservedObject var asker: DeleteAsk
+    func body(content: Content) -> some View {
+        content
+            .environmentObject(asker)
+            .alert(asker.pending?.title ?? "", isPresented: Binding(get: { asker.pending != nil }, set: { if !$0 { asker.pending = nil } }),
+                   presenting: asker.pending) { p in
+                Button("Delete", role: .destructive) { p.action() }
+                Button("Cancel", role: .cancel) {}
+            } message: { p in Text(p.message) }
+    }
+}
+
 extension View {
+    func confirmDeletes(_ asker: DeleteAsk) -> some View { modifier(ConfirmDeletes(asker: asker)) }
     func swipeToDelete(_ title: String, _ message: String, delete: @escaping () -> Void) -> some View {
         modifier(SwipeToDelete(title: title, message: message, delete: delete))
     }
@@ -178,6 +200,7 @@ struct DraftBatchView: View {
     @State private var messages: [String] = []
     @State private var confirm = false
     @State private var busy = false
+    @StateObject private var asker = DeleteAsk()
 
     var ready: [DraftRow] { rows.filter { $0.state == "ready" } }
     var canPublish: Bool { ["admin", "lister"].contains(session.user?.role ?? "") }
@@ -193,6 +216,7 @@ struct DraftBatchView: View {
                     }
             }
         }
+        .confirmDeletes(asker)
         .navigationTitle(name)
         .toolbar {
             if canPublish && !ready.isEmpty {

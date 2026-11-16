@@ -17,6 +17,7 @@ struct CaptureHomeView: View {
     @State private var reloads = 0
     @State private var openDraft: String?
     @State private var deleted: String?
+    @StateObject private var asker = DeleteAsk()
 
     var open: [Batch] { batches.filter { $0.finishedAt == nil } }
     var toDraft: [Batch] { batches.filter { $0.finishedAt != nil && $0.items.contains { !$0.drafted && !$0.photos.isEmpty } } }
@@ -67,6 +68,7 @@ struct CaptureHomeView: View {
                 }
                 if let job { Section("Drafting") { JobRow(job: job, estimate: estimate) } }
             }
+            .confirmDeletes(asker)
             .navigationTitle("Shoot")
             .refreshable { await load() }
             .task { await load() }
