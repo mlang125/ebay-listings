@@ -38,6 +38,9 @@ struct HomeView: View {
                 Section("More") {
                     NavigationLink { ChecksView() } label: { Label("Checks", systemImage: "checklist") }
                     NavigationLink { RelistsView() } label: { Label("Relists", systemImage: "arrow.triangle.2.circlepath") }
+                    NavigationLink { SalesView() } label: { Label("Sales", systemImage: "chart.bar") }
+                    NavigationLink { ActivityView() } label: { Label("Activity", systemImage: "clock.arrow.circlepath") }
+                    NavigationLink { PeopleView() } label: { Label("People", systemImage: "person.2") }
                 }
                 Section { Button("Sign out \(session.user?.name ?? "")", role: .destructive) { session.signOut() } }
             }

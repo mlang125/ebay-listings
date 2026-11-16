@@ -87,6 +87,7 @@ struct ScanSheet: View {
 struct ScanToOpen: ViewModifier {
     @State private var scanning = false
     @State private var target: ScanTarget?
+    @State private var page: String?
     func body(content: Content) -> some View {
         content
             .toolbar {
@@ -101,8 +102,18 @@ struct ScanToOpen: ViewModifier {
                 if let text = UserDefaults.standard.string(forKey: "debugOpen") {
                     UserDefaults.standard.removeObject(forKey: "debugOpen")
                     target = ScanTarget.from(text)
+                    page = ["sales", "activity", "people", "checks", "relists"].contains(text) ? text : nil
                 }
                 #endif
+            }
+            .navigationDestination(item: $page) { p in
+                switch p {
+                case "sales": SalesView()
+                case "activity": ActivityView()
+                case "people": PeopleView()
+                case "relists": RelistsView()
+                default: ChecksView()
+                }
             }
             .navigationDestination(item: $target) { t in
                 switch t {
