@@ -22,7 +22,7 @@ from werkzeug.utils import secure_filename
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from ebay import api as ebay_api, comps, config, db, drafter, drafts, jobs, listings, orders, sales, trading
+from ebay import api as ebay_api, comps, config, db, drafter, drafts, jobs, listings, orders, sales, trading, tracking
 
 BATCH_RE = re.compile(r"^[\w.-]+$")
 
@@ -748,14 +748,20 @@ def relist_candidates(conn):
 
 
 def sync_ebay(conn, user):
-    """"Get new orders": the order sync, then items whose listing ended unsold on eBay become ENDED.
-    Reads eBay only. If the ended check fails the orders still count; its error comes back as ended_error."""
+    """"Get new orders": the order sync, then items whose listing ended unsold on eBay become ENDED, then
+    USPS tracking (when its keys are set) moves shipped items to sent or delivered. Reads only. If a later
+    step fails the earlier ones still count; its error comes back as ended_error or tracking_error."""
     counts = orders.sync(conn, user=user)
     counts["ended"], counts["ended_error"] = [], None
     try:
         counts["ended"] = orders.sync_ended(conn, user)
     except (ebay_api.EbayError, SystemExit) as e:
         counts["ended_error"] = str(e)
+    counts["tracking"], counts["tracking_error"] = None, None
+    if tracking.configured():
+        counts["tracking"] = tracking.check(conn, user)
+        if counts["tracking"]["errors"]:
+            counts["tracking_error"] = counts["tracking"]["errors"][0]
     return counts
 
 
@@ -1286,8 +1292,8 @@ def _routes(app):
         ).fetchall()
         item_listings = g.conn.execute("SELECT * FROM listings WHERE sku = ? ORDER BY listed_at DESC", (sku,)).fetchall()
         item_sales = g.conn.execute(
-            "SELECT o.*, ol.price AS line_price FROM order_lines ol JOIN orders o ON o.order_id = ol.order_id"
-            " WHERE ol.sku = ? ORDER BY o.created_at DESC",
+            "SELECT o.*, ol.price AS line_price, " + orders.SHIPMENT_COLUMNS + " FROM order_lines ol"
+            " JOIN orders o ON o.order_id = ol.order_id WHERE ol.sku = ? ORDER BY o.created_at DESC",
             (sku,),
         ).fetchall()
         # Neighbours in the same tote (items still on hand, by SKU), for stepping through a tote.
@@ -1668,6 +1674,11 @@ def _routes(app):
                 flash("%s: LISTED → ENDED (ended on eBay)  %s" % (sku, title), "ok")
             if counts["ended_error"]:
                 flash("Couldn't check for ended listings: %s" % counts["ended_error"], "error")
+            t = counts["tracking"]
+            if t and (t["sent"] or t["delivered"]):
+                flash("USPS tracking: %d dropped off, %d delivered." % (len(t["sent"]), len(t["delivered"])), "ok")
+            if counts["tracking_error"]:
+                flash("Couldn't check USPS tracking: %s" % counts["tracking_error"], "error")
         except (ebay_api.EbayError, SystemExit) as e:
             flash("Order sync failed: %s" % e, "error")
         return redirect(request.form.get("back") or url_for("picklist"))

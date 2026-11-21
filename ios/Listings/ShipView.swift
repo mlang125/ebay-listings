@@ -35,6 +35,9 @@ struct PickListView: View {
                                     Spacer()
                                     if let by = r.shipBy { Text("by \(by)").font(.caption) }
                                 }
+                                if r.tracking != nil {
+                                    Text("Label: " + (r.carrierStatus ?? "not scanned yet")).font(.caption).foregroundStyle(.secondary)
+                                }
                                 Text(r.title ?? "").lineLimit(2)
                             }
                             }

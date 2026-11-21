@@ -1,8 +1,10 @@
 """Order sync (Fulfillment API) and the pick list.
 
 Keeps only order data, never buyer names or addresses. Statuses only move forward:
-a sale makes an item BOUGHT, eBay marking it shipped makes it SENT_TO_POST_OFFICE,
-and a cancellation before shipping makes it CANCELLED (the item is still on hand).
+a sale makes an item BOUGHT, and eBay marking it shipped makes it LABEL_PRINTED: eBay calls an
+order shipped as soon as a label is bought, before anything leaves. The carrier's first scan
+(ebay/tracking.py) makes it SENT_TO_POST_OFFICE, or a person marks it dropped off. A cancellation
+before shipping makes it CANCELLED (the item is still on hand).
 A cancellation after shipping (a refund) leaves the item's status alone. Steps people do in between (LABEL_PRINTED,
 PACKAGED) are never undone by a sync.
 """
@@ -47,6 +49,7 @@ def _money(amount):
 def sync(conn, days=90, user=None):
     """Pull the last `days` of orders and update orders, lines and item statuses. `user`: who ran it."""
     counts = {"orders": 0, "new_lines": 0, "new_items": 0, "changes": []}
+    shipped_orders = []
     with conn:
         for o in _fetch_orders(days):
             cancelled = o.get("cancelStatus", {}).get("cancelState") == "CANCELED"
@@ -115,14 +118,50 @@ def sync(conn, days=90, user=None):
                         db.set_status(conn, sku, "BOUGHT", "sync", user, data=data)  # sold again after a cancellation
                     _advance(conn, sku, "BOUGHT", data, user)
                     if shipped:
-                        _advance(conn, sku, "SENT_TO_POST_OFFICE", data, user)
+                        _advance(conn, sku, "LABEL_PRINTED", dict(data, why="eBay says shipped (label bought)"), user)
                 after = conn.execute("SELECT status FROM items WHERE sku = ?", (sku,)).fetchone()["status"]
                 if after != before:
                     counts["changes"].append((sku, before, after, line["title"]))
+            if shipped and not cancelled:
+                shipped_orders.append(o["orderId"])
+        counts["tracking_numbers"] = _record_shipments(conn, shipped_orders)
         # Every sync is recorded, even one that finds nothing new, so "orders last checked" is true.
         db.log_event(conn, "orders", "sync", "synced", "sync", user, data={
             "days": days, "orders": counts["orders"], "new_lines": counts["new_lines"], "changes": len(counts["changes"])})
     return counts
+
+
+def _fetch_fulfillments(order_id):
+    """eBay's shipping records for an order: the tracking numbers its labels added (read only)."""
+    return api.call("GET", "/sell/fulfillment/v1/order/%s/shipping_fulfillment" % urllib.parse.quote(order_id)
+                    ).get("fulfillments", [])
+
+
+def _record_shipments(conn, order_ids, recent_days=30):
+    """Read the tracking numbers of shipped orders we have none for yet: one read per order, only for
+    recent orders whose items haven't been delivered, so the first sync doesn't read months of history.
+    Call inside the sync's transaction. Returns how many tracking numbers were added."""
+    since = (datetime.datetime.now() - datetime.timedelta(days=recent_days)).isoformat(timespec="seconds")
+    added = 0
+    for order_id in order_ids:
+        if conn.execute("SELECT 1 FROM shipments WHERE order_id = ?", (order_id,)).fetchone():
+            continue
+        if not conn.execute(
+                "SELECT 1 FROM orders o JOIN order_lines ol ON ol.order_id = o.order_id JOIN items i ON i.sku = ol.sku"
+                " WHERE o.order_id = ? AND o.created_at >= ? AND i.status IN ('BOUGHT', 'LABEL_PRINTED', 'PACKAGED',"
+                " 'SENT_TO_POST_OFFICE')", (order_id, since)).fetchone():
+            continue
+        try:
+            fulfillments = _fetch_fulfillments(order_id)
+        except api.EbayError:
+            continue  # tried again next sync
+        for f in fulfillments:
+            if f.get("shipmentTrackingNumber"):
+                added += conn.execute(
+                    "INSERT OR IGNORE INTO shipments (order_id, tracking_number, carrier, label_at) VALUES (?, ?, ?, ?)",
+                    (order_id, f["shipmentTrackingNumber"].replace(" ", ""), f.get("shippingCarrierCode"),
+                     (f.get("shippedDate") or "")[:19] or None)).rowcount
+    return added
 
 
 def sync_ended(conn, user=None):
@@ -144,16 +183,24 @@ def sync_ended(conn, user=None):
     return [(r["sku"], r["title"]) for r in ended]
 
 
+# The order's latest tracking number (with carrier) and what the carrier last said, for any query with orders `o`.
+SHIPMENT_COLUMNS = """
+    (SELECT trim(coalesce(s.carrier, '') || ' ' || s.tracking_number) FROM shipments s WHERE s.order_id = o.order_id
+     ORDER BY s.id DESC LIMIT 1) AS tracking,
+    (SELECT s.status FROM shipments s WHERE s.order_id = o.order_id ORDER BY s.id DESC LIMIT 1) AS carrier_status"""
+
+
 def pick_list(conn, within_days=None, today=None):
-    """Items sold and not yet shipped, by tote; optionally only those due within N days (0 = today)."""
+    """Items sold and not yet dropped off, by tote; optionally only those due within N days (0 = today).
+    eBay calls an order shipped once its label is bought, so those stay here until packed and gone."""
     today = today or datetime.date.today()
     sql = """
-        SELECT i.sku, i.status, l.code AS tote, o.ship_by, o.order_id, i.title, i.missing_since
+        SELECT i.sku, i.status, l.code AS tote, o.ship_by, o.order_id, i.title, i.missing_since, """ + SHIPMENT_COLUMNS + """
         FROM items i
         JOIN order_lines ol ON ol.sku = i.sku
         JOIN orders o ON o.order_id = ol.order_id
         LEFT JOIN locations l ON l.id = i.location_id
-        WHERE o.status = 'unshipped' AND i.status IN ('BOUGHT', 'LABEL_PRINTED', 'PACKAGED')
+        WHERE o.status IN ('unshipped', 'shipped') AND i.status IN ('BOUGHT', 'LABEL_PRINTED', 'PACKAGED')
     """
     params = []
     if within_days is not None:

@@ -195,6 +195,23 @@ MIGRATIONS = [
     -- (JSON {"tags", "text"}, like an item's note). An item's own note wins where they disagree.
     ALTER TABLE batches ADD COLUMN note TEXT;
     """,
+    """
+    -- Tracking numbers eBay has for shipped orders (a label bought), and what the carrier last said about
+    -- each: the first scan means it really left (SENT_TO_POST_OFFICE), delivered means DELIVERED.
+    CREATE TABLE shipments (
+        id INTEGER PRIMARY KEY,
+        order_id TEXT NOT NULL REFERENCES orders(order_id),
+        tracking_number TEXT NOT NULL,
+        carrier TEXT,                -- eBay's code, e.g. USPS
+        label_at TEXT,               -- when eBay got the tracking number (the label)
+        status TEXT,                 -- the carrier's latest words, e.g. "Accepted at USPS Origin Facility"
+        status_at TEXT,
+        scanned_at TEXT,             -- the carrier's first scan
+        delivered_at TEXT,
+        checked_at TEXT,             -- last time we asked the carrier
+        UNIQUE (order_id, tracking_number)
+    );
+    """,
 ]
 
 

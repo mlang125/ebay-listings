@@ -71,7 +71,7 @@ app should show its sign-in screen. Failed sign-ins count toward the same lockou
 |---|---|---|
 | GET | /picklist | Sold items waiting to ship, in tote order (`?days=0` = due today) -> `{"items", "total", "last_sync"}` |
 | POST | /pack | `{"skus": [...] or "sku", "step": "LABEL_PRINTED"/"PACKAGED"/"SENT_TO_POST_OFFICE"/"BOUGHT", "box": "..."}` Only items waiting to ship change -> `{"changed", "skipped"}` |
-| POST | /sync/orders | Fetch new orders from eBay (read only), then mark ENDED the listed items whose listing ended unsold on eBay -> `{"orders", "new_sales", "changes": [{"sku", "from", "to", "title"}], "ended": [{"sku", "title"}], "ended_error"}` (`ended_error` is null unless that second check failed) |
+| POST | /sync/orders | Fetch new orders from eBay (read only), then mark ENDED the listed items whose listing ended unsold on eBay -> `{"orders", "new_sales", "changes": [{"sku", "from", "to", "title"}], "ended": [{"sku", "title"}], "ended_error", "tracking": {"sent", "delivered"}, "tracking_error"}` (`ended_error` is null unless that second check failed). eBay "shipped" (a label bought) makes an item LABEL_PRINTED; with USPS keys set, USPS tracking then makes it SENT_TO_POST_OFFICE (first scan) or DELIVERED (`tracking` is null without keys) |
 | POST | /sync/listings | Compare live eBay listings (read only) -> `{"live", "listed", "not_live", "unknown", "quantity"}`. Changes nothing; end items with /items/bulk |
 | POST | /listings/quantities | `{"quantities": {"MV-00123": 2}}` Take eBay's units left for listed items, all or nothing |
 
@@ -106,6 +106,7 @@ belong to their item from the moment they're taken, so nothing has to be split o
 | DELETE | /drafts/{sku} | Listers and admins: delete one never-listed item with its draft and photos -> 204 (400 says why if it was listed or sold) |
 | PATCH | /drafts/{sku} | Any of `title`, `price`, `condition`, `condition_description`, `category_id`, `description`, `aspects` (`{name: [values]}`), `needs_check` (list), `comp_query`, `package` (`{weight_oz, length_in, width_in, height_in}`), `skip` (a reason, or null), plus the `version` you loaded. If someone saved since: 409 with `current`, nothing overwritten |
 | POST | /drafts/{sku}/answers | `{"version": 3, "answers": [{"question": "Is it sealed?", "answer": "yes"}]}` Claude rewrites title, condition, condition notes, description and item specifics to match (one text-only request, a few cents; listers and admins). Answered questions close; the reply is the draft plus `changed` and `summary`. 409 + `current` if someone saved since |
+| POST | /drafts/{sku}/skip | `{"version": 3, "questions": ["..."]}` or `{"version": 3, "all": true}` Close questions without answering: free, anyone, and never asked again (answered ones aren't either). Open questions never stop publishing |
 | POST | /drafts/publish | `{"skus": [...]}` List ready drafts on eBay; listers and admins only -> `{"messages", "not_ready": {sku: [problems]}}`. While eBay read-only mode is on, 502 `read_only` |
 
 A batch looks like:

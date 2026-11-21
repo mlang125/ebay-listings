@@ -45,7 +45,13 @@ Real inventory and order history are loaded (see `cli.py items`, `cli.py sales`)
 (JSON per SKU). Photos uploaded in the web app land in `inbox/<tote>-<date>/` (numbered in upload
 order; `batches.source = 'upload'`). Drafting one means: split at the whiteboard divider photos, write
 `batches/<batch>/drafts.json` plus `batches/<batch>/photos/`, then `cli.py import-drafts <batch>`. The drafter also reads the owner's `ASSUMPTIONS.md` and `CHECKLIST.md` (repo root) into its prompt for every
-request (`drafter.seller_notes`); add drafting rules there, not in the code, when they're the owner's preferences. The Claude API drafter (`ebay/drafter.py`) is tested (Opus 5.5 is best, about
+request (`drafter.seller_notes`); add drafting rules there, not in the code, when they're the owner's preferences.
+Example listings the owner liked live in `data/listing_examples.json` (gitignored: listing data) and go in as a style
+reference (`drafter.style_examples`). Before drafting, `ebay/lookup.py` searches eBay by the first photo (Browse API,
+app token, read only, free) and Claude gets the matches; when 3 of the top 5 agree they set the category. Claude's
+questions (`needs_check`) are optional advice: they never block publishing, at most 3, never about weight or size;
+skipping is free and skipped or answered questions are never asked again (`settled_questions`). What does block is
+`problems()`, including required item specifics still empty (`drafter.missing_required`). The Claude API drafter (`ebay/drafter.py`) is tested (Opus 5.5 is best, about
 $0.10/item).
 
 The phone app API (`web/api.py`, documented in `docs/API.md`) covers everything the website does. The iOS app (`ios/`,
@@ -60,7 +66,10 @@ reads for every item in it; the item's own note wins. Create drafts (`ebay/jobs.
 lister or admin starts it, at most 300 items a job. Tests fake the drafter (`JOBS_INLINE` runs jobs inline).
 
 Order sync (`orders.sync`, the "Get new orders from eBay" button) only reads orders: a new sale lowers the
-item's `quantity` (units still listed) and at 0 the item becomes BOUGHT. After it, `orders.sync_ended` reads eBay's Unsold list
+item's `quantity` (units still listed) and at 0 the item becomes BOUGHT. eBay calls an order shipped as soon as a label
+is bought, so that makes the item LABEL_PRINTED (not SENT_TO_POST_OFFICE) and records the tracking number in `shipments`;
+`ebay/tracking.py` (USPS keys in the Keychain: usps-client-id, usps-client-secret) then moves it to SENT_TO_POST_OFFICE
+at the first carrier scan and DELIVERED on delivery. The pick list keeps labelled items until they're gone. After it, `orders.sync_ended` reads eBay's Unsold list
 and marks ENDED the LISTED items whose listing ended unsold (positive evidence only; a relist under the same SKU
 is left alone). Items merely missing from the live list are left for a person on the listing check (Checks page,
 `trading.active_listings` + `trading.compare`). Every sync and listing check logs an event, which is where "last checked" comes from.

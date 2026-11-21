@@ -59,6 +59,8 @@ struct HomeView: View {
             syncNote = "\(r.orders) orders checked, \(r.newSales) new sales."
                 + ((r.ended ?? []).isEmpty ? "" : " \(r.ended!.count) ended on eBay: " + r.ended!.map(\.sku).joined(separator: ", ") + ".")
                 + (r.endedError.map { " Couldn't check for ended listings: \($0)" } ?? "")
+                + (r.tracking.map { ($0.sent + $0.delivered) > 0 ? " USPS: \($0.sent) dropped off, \($0.delivered) delivered." : "" } ?? "")
+                + (r.trackingError.map { " Couldn't check USPS tracking: \($0)" } ?? "")
         }
         await load()
     }

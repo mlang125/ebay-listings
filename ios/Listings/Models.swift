@@ -64,7 +64,8 @@ struct ItemEvent: Codable, Hashable {
     let data: JSONValue?
 }
 struct ItemListing: Codable, Hashable { let listingId: String; let env: String?; let price: Double?; let listedAt: String?; let endedAt: String? }
-struct ItemSale: Codable, Hashable { let orderId: String; let createdAt: String?; let status: String?; let price: Double?; let quantity: Int? }
+struct ItemSale: Codable, Hashable { let orderId: String; let createdAt: String?; let status: String?; let price: Double?; let quantity: Int?
+                                    let tracking: String?; let carrierStatus: String? }
 struct ItemFullReply: Codable { let item: Item; let listings: [ItemListing]; let sales: [ItemSale]; let history: [ItemEvent] }
 struct ItemsReply: Codable { let items: [Item]; let total: Int }
 struct ItemReply: Codable { let item: Item }
@@ -160,10 +161,14 @@ struct PickItem: Codable, Identifiable, Hashable {
     let shipBy: String?
     let title: String?
     let missingSince: String?
+    let tracking: String?
+    let carrierStatus: String?
 }
 struct PickListReply: Codable { let items: [PickItem]; let total: Int; let lastSync: String? }
 struct PackReply: Codable { let changed: [String]; let skipped: [String] }
 struct DoneReply: Codable { let done: String }
 struct EndedItem: Codable, Hashable { let sku: String; let title: String? }
-struct SyncReply: Codable { let orders: Int; let newSales: Int; let ended: [EndedItem]?; let endedError: String? }
+struct TrackingCounts: Codable { let sent: Int; let delivered: Int }
+struct SyncReply: Codable { let orders: Int; let newSales: Int; let ended: [EndedItem]?; let endedError: String?
+                            let tracking: TrackingCounts?; let trackingError: String? }
 struct CountReply: Codable { let message: String }

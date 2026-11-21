@@ -34,7 +34,7 @@
       <td class="box"><span class="onlyprint">☐</span><input type="checkbox" form="pickbulk" name="sku" value="{{ r.sku }}" class="noprint" aria-label="Tick {{ r.sku }}"></td>
       <td class="nowrap"><strong>{{ r.sku }}</strong>{% if r.missing_since %} <span class="tag needs-work">missing</span>{% endif %}</td>
       <td>{{ r.title }}</td>
-      <td class="nowrap">ship by {{ r.ship_by or '?' }}</td>
+      <td class="nowrap">ship by {{ r.ship_by or '?' }}{% if r.tracking %}<br><span class="muted small" title="{{ r.tracking }}">label: {{ r.carrier_status or 'not scanned yet' }}</span>{% endif %}</td>
       <td class="nowrap small">order {{ r.order_id }}</td>
       <td class="nowrap noprint">
         <span class="tag">{{ r.status|replace('_', ' ')|lower }}</span>

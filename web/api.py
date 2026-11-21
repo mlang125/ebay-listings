@@ -153,8 +153,9 @@ def item(sku):
     listings = g.conn.execute("SELECT listing_id, env, price, listed_at, ended_at FROM listings WHERE sku = ?"
                               " ORDER BY listed_at DESC", (sku,)).fetchall()
     sales = g.conn.execute(
-        "SELECT o.order_id, o.created_at, o.status, o.ship_by, ol.price, ol.quantity FROM order_lines ol"
-        " JOIN orders o ON o.order_id = ol.order_id WHERE ol.sku = ? ORDER BY o.created_at DESC", (sku,)).fetchall()
+        "SELECT o.order_id, o.created_at, o.status, o.ship_by, ol.price, ol.quantity, " + orders.SHIPMENT_COLUMNS
+        + " FROM order_lines ol JOIN orders o ON o.order_id = ol.order_id WHERE ol.sku = ? ORDER BY o.created_at DESC",
+        (sku,)).fetchall()
     return jsonify({
         "item": _item_json(row),
         "listings": [dict(r) for r in listings],
@@ -510,14 +511,17 @@ def _last_sync():
 @token_required
 def sync_orders():
     """Fetch new orders from eBay. New sales lower an item's units left; at 0 it's BOUGHT. Then items
-    whose listing ended unsold on eBay become ENDED (`ended`; `ended_error` if that check failed)."""
+    whose listing ended unsold on eBay become ENDED (`ended`; `ended_error` if that check failed), and USPS
+    tracking moves shipped items on (`tracking`: counts, or null without USPS keys; `tracking_error`)."""
     try:
         counts = sync_ebay(g.conn, g.user["id"])
     except (ebay_api.EbayError, SystemExit) as e:
         return error(502, "Couldn't get orders from eBay: %s" % e, "ebay_error")
     return jsonify({"orders": counts["orders"], "new_sales": counts["new_lines"], "changes": [
         {"sku": sku, "from": before, "to": after, "title": title} for sku, before, after, title in counts["changes"]],
-        "ended": [{"sku": sku, "title": title} for sku, title in counts["ended"]], "ended_error": counts["ended_error"]})
+        "ended": [{"sku": sku, "title": title} for sku, title in counts["ended"]], "ended_error": counts["ended_error"],
+        "tracking": {"sent": len(counts["tracking"]["sent"]), "delivered": len(counts["tracking"]["delivered"])}
+        if counts["tracking"] else None, "tracking_error": counts["tracking_error"]})
 
 
 @blueprint.route("/sync/listings", methods=["POST"])

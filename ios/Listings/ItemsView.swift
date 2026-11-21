@@ -187,6 +187,9 @@ struct ItemDetail: View {
                     Section("Sales") {
                         ForEach(full.sales, id: \.orderId) { s in
                             LabeledContent("\(s.createdAt?.prefix(10) ?? "")  \(s.status ?? "")", value: money(s.price))
+                            if let t = s.tracking {
+                                Text(t + (s.carrierStatus.map { ": " + $0 } ?? ": not scanned yet")).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }

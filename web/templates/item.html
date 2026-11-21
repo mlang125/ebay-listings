@@ -32,7 +32,8 @@
   {% if row.relisted_as %}<tr><td>Relisted as</td><td><a href="{{ url_for('item', sku=row.relisted_as) }}">{{ row.relisted_as }}</a></td></tr>{% endif %}
   {% for r in relist_of %}<tr><td>Relist of</td><td><a href="{{ url_for('item', sku=r.sku) }}">{{ r.sku }}</a></td></tr>{% endfor %}
   {% for s in sales %}
-  <tr><td>Sold</td><td>{{ s.created_at[:10] }} for {{ money(s.line_price) }}, order {{ s.order_id }} ({{ s.status }}{% if s.ship_by %}, ship by {{ s.ship_by }}{% endif %})</td></tr>
+  <tr><td>Sold</td><td>{{ s.created_at[:10] }} for {{ money(s.line_price) }}, order {{ s.order_id }} ({{ s.status }}{% if s.ship_by %}, ship by {{ s.ship_by }}{% endif %})
+    {% if s.tracking %}<br><span class="muted small">{{ s.tracking }}{% if s.carrier_status %}: {{ s.carrier_status }}{% endif %}</span>{% endif %}</td></tr>
   {% endfor %}
 </table>
 

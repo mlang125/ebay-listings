@@ -670,6 +670,63 @@ with fresh() as conn:  # put it back for the checks below
 trading.active_listings = lambda: [{"listing_id": "1", "sku": "x", "quantity": 1, "title": "x"}]
 trading.unsold_listings = lambda days=60: []
 
+# --- eBay "shipped" means a label was bought; USPS tracking says when it really left and arrived ---
+from ebay import tracking  # noqa: E402
+lbl_sku = fresh().execute("select sku from items where status = 'LISTED' and quantity = 1 and sku in (select sku from listings)"
+                          " order by sku desc limit 1").fetchone()[0]
+def shipped_order(n, sku):
+    o = fake_order(n, sku); o["orderFulfillmentStatus"] = "FULFILLED"; return o
+orders._fetch_orders = lambda days: iter([shipped_order(50, lbl_sku)])
+fetched = []
+orders._fetch_fulfillments = lambda oid: fetched.append(oid) or [
+    {"shipmentTrackingNumber": "9400 1000 0000 0000 0000 01", "shippingCarrierCode": "USPS", "shippedDate": "2026-11-21T10:00:00.000Z"}]
+tracking.configured = lambda: False
+check(c.post("/sync", data={"csrf": tok, "back": "/"}, follow_redirects=True), has=[lbl_sku + ": LISTED → LABEL_PRINTED"])
+assert status_of(lbl_sku) == "LABEL_PRINTED", "a bought label isn't a package at the post office"
+sh = fresh().execute("select tracking_number, carrier, label_at from shipments where order_id = 'TEST-50'").fetchone()
+assert tuple(sh) == ("9400100000000000000001", "USPS", "2026-11-21T10:00:00"), tuple(sh)
+check(c.get("/picklist"), has=[lbl_sku, "label: not scanned yet"])
+c.post("/sync", data={"csrf": tok, "back": "/"})
+assert fetched == ["TEST-50"], "the tracking number is read once per order"
+label_only = {"statusCategory": "Pre-Shipment", "status": "Shipping Label Created, USPS Awaiting Item",
+              "trackingEvents": [{"eventType": "Shipping Label Created, USPS Awaiting Item", "eventTimestamp": "2026-11-21T10:00:00"}]}
+accepted = {"statusCategory": "Accepted", "status": "USPS in possession of item", "trackingEvents": label_only["trackingEvents"] + [
+    {"eventType": "USPS in possession of item", "eventTimestamp": "2026-11-21T15:30:00Z"}]}
+delivered = {"statusCategory": "Delivered", "status": "Delivered, In/At Mailbox", "trackingEvents": accepted["trackingEvents"] + [
+    {"eventType": "Delivered, In/At Mailbox", "eventTimestamp": "2026-11-23T12:00:00"}]}
+assert tracking.read(label_only)["scanned_at"] is None and tracking.read(label_only)["delivered_at"] is None
+assert tracking.read(accepted)["scanned_at"] == "2026-11-21T15:30:00" and tracking.read(accepted)["delivered_at"] is None
+assert tracking.read(delivered)["delivered_at"] == "2026-11-23T12:00:00"
+tracking.configured = lambda: True
+tracking._fetch = lambda n: label_only
+c.post("/sync", data={"csrf": tok, "back": "/"})
+assert status_of(lbl_sku) == "LABEL_PRINTED" and fresh().execute("select status from shipments where order_id = 'TEST-50'").fetchone()[0] \
+    == "Shipping Label Created, USPS Awaiting Item"
+assert not tracking.due(fresh()), "a shipment checked just now waits its turn"
+with fresh() as conn:
+    conn.execute("update shipments set checked_at = '2026-01-01T00:00:00'")
+tracking._fetch = lambda n: accepted
+check(c.post("/sync", data={"csrf": tok, "back": "/"}, follow_redirects=True), has=["USPS tracking: 1 dropped off, 0 delivered."])
+assert status_of(lbl_sku) == "SENT_TO_POST_OFFICE"
+ev = fresh().execute("select actor, data from events where entity_id = ? and action = 'status' order by id desc", (lbl_sku,)).fetchone()
+assert ev[0] == "sync" and json.loads(ev[1])["carrier_status"] == "USPS in possession of item"
+check(c.get("/items/" + lbl_sku), has=["USPS 9400100000000000000001: USPS in possession of item"])
+with fresh() as conn:
+    conn.execute("update shipments set checked_at = '2026-01-01T00:00:00'")
+tracking._fetch = lambda n: delivered
+check(c.post("/sync", data={"csrf": tok, "back": "/"}, follow_redirects=True), has=["USPS tracking: 0 dropped off, 1 delivered."])
+assert status_of(lbl_sku) == "DELIVERED" and not tracking.due(fresh()), "delivered is the end"
+def usps_down(n):
+    raise RuntimeError("USPS answered 401: bad keys")
+with fresh() as conn:
+    conn.execute("update shipments set delivered_at = null, checked_at = null")
+    db.set_status(conn, lbl_sku, "LABEL_PRINTED", "test")
+tracking._fetch = usps_down
+check(c.post("/sync", data={"csrf": tok, "back": "/"}, follow_redirects=True), has=["Couldn&#39;t check USPS tracking", "bad keys"])
+assert status_of(lbl_sku) == "LABEL_PRINTED"
+tracking.configured = lambda: False
+orders._fetch_orders = lambda days: iter(())
+
 # --- the seller's drafting notes go into every drafting prompt ---
 notes_dir = S + "/notes"; os.makedirs(notes_dir)
 assert drafter.seller_notes(notes_dir) == "", "no files, no notes"
@@ -844,7 +901,8 @@ if pl["items"]:
     assert r["changed"] == ([ps] if was != "PACKAGED" else []) and listed[1] in r["skipped"], r
     assert api_c.post("/api/v1/pack", headers=H, json={"sku": ps, "step": was}).status_code == 200  # put it back
 assert api_c.post("/api/v1/pack", headers=H, json={"sku": listed[1], "step": "DELIVERED"}).status_code == 400
-assert api_c.post("/api/v1/sync/orders", headers=H).get_json()["orders"] == 0, "eBay faked: no orders"
+r = api_c.post("/api/v1/sync/orders", headers=H).get_json()
+assert r["orders"] == 0 and r["tracking"] is None and r["tracking_error"] is None, "eBay faked: no orders; no USPS keys: no tracking"
 assert api_c.post("/api/v1/sync/listings", headers=H).get_json()["error"]["code"] == "ebay_error"
 trading.active_listings = lambda: fake_live
 r = api_c.post("/api/v1/sync/listings", headers=H).get_json()
@@ -1137,7 +1195,7 @@ check(c.post("/picklist/status", data={"csrf": tok, "sku": SHIP, "status": "PACK
 assert c.post("/picklist/status", data={"csrf": tok, "sku": SHIP, "status": "DELIVERED"}).status_code == 400
 check(c.get("/picklist"), has=['form="pickbulk"', "Dropped off"])
 check(c.post("/picklist/status", data={"csrf": tok, "status": "PACKAGED"}, follow_redirects=True), has=["Tick the items first"])
-waiting = [r["sku"] for r in orders.pick_list(fresh())][:2]
+waiting = [r["sku"] for r in orders.pick_list(fresh()) if r["status"] != "LABEL_PRINTED"][:2]
 check(c.post("/picklist/status", data=MultiDict([("csrf", tok), ("status", "LABEL_PRINTED")] + [("sku", x) for x in waiting + ["MV-00005"]]), follow_redirects=True),
       has=["%d marked label printed. 1 skipped" % len(waiting)])
 assert all(fresh().execute("select status from items where sku=?", (s,)).fetchone()[0] == "LABEL_PRINTED" for s in waiting)
