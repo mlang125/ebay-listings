@@ -23,7 +23,7 @@ shutil.copy(os.path.join(ROOT, "data", "ebay.db"), os.path.join(S, "ebay.db"))
 shutil.copytree(os.path.join(ROOT, "batches", "batch1"), os.path.join(S, "batches", "batch1"))
 
 from ebay import api, comps, db, drafter, drafts, listings, orders, sales, trading  # noqa: E402
-from web import create_app  # noqa: E402
+from web import create_app, draft_state as drafts_state  # noqa: E402
 from werkzeug.datastructures import MultiDict  # noqa: E402
 import xml.etree.ElementTree as ET  # noqa: E402
 conn = db.connect(S + "/ebay.db")
@@ -204,7 +204,8 @@ class FakeStream:
                "aspects": [{"name": "Brand", "values": ["Fun-Damental Too"]}, {"name": "Item Height", "values": ["10 in"]}],
                "category_query": "cookie jar", "category_guess": "Canisters & Jars", "comp_query": "talking alligator cookie jar",
                "price_guess": 29.99, "price_note": "7 close matches asking $25-50", "package": {"weight_oz": 40, "length_in": 12, "width_in": 10, "height_in": 14},
-               "item_size": {"height_in": 10, "length_in": 6.5, "width_in": 5}, "needs_check": ["How much does it weigh?", "Does the voice box work?"]}
+               "item_size": {"height_in": 10, "length_in": 6.5, "width_in": 5}, "needs_check": ["How much does it weigh?", "Does the voice box work?"],
+               "policy_flag": sent.get("flag", "")}
         return NS(stop_reason="end_turn", usage=NS(input_tokens=1000, output_tokens=500), content=[NS(type="text", text=json.dumps(out))])
 fake_claude = NS(messages=NS(stream=lambda **kw: FakeStream(**kw)))
 real_category, real_required = drafter._category, drafter._required_aspects
@@ -227,6 +228,20 @@ def broken_find(photo):
     raise RuntimeError("eBay search failed (500)")
 new, run = drafter.draft(fake_claude, "claude-opus-5-5", None, [one_photo], find=broken_find)
 assert new["category_id"] == "999" and new["required_aspects"] == ["Brand"] and "lookup_error" in new and "ebay_matches" not in new
+assert sent["system"][0]["cache_control"] == {"type": "ephemeral"}, "the fixed instructions are cached"
+assert "skip" not in new
+sent["flag"] = "Looks like imitation trading cards."
+new, run = drafter.draft(fake_claude, "claude-opus-5-5", None, [one_photo], find=None)
+assert new["skip"] == "Claude flagged it: Looks like imitation trading cards." and drafts_state(new) == "skipped"
+sent.pop("flag")
+assert round(drafter.cost("claude-opus-5-5", NS(input_tokens=1000, output_tokens=1000, cache_creation_input_tokens=0,
+                                                 cache_read_input_tokens=10000)), 4) == 0.028, "a cache read is a tenth of input"
+ex = os.path.join(S, "examples.json")
+json.dump({"examples": [{"title": "Rae Dunn Mug Set of 4", "condition": "Used", "description": "Four mugs. CONDITION: chip.",
+                         "item_specifics": {"Brand": "Rae Dunn"}, "lesson": "Don't invent pristine condition."}]}, open(ex, "w"))
+block = drafter.style_examples(ex)
+assert "Rae Dunn Mug Set of 4" in block and "Brand: Rae Dunn" in block and "Don't invent pristine" in block
+assert drafter.style_examples(os.path.join(S, "missing.json")) == "", "drafting works without the file"
 drafter._category, drafter._required_aspects = real_category, real_required
 with fresh() as conn:
     _, d = drafts.get(conn, "MV-00005"); d["ebay_matches"] = [{"title": "Look-alike Teapot <b>", "price": 20.0, "url": "https://www.ebay.com/itm/2"}]
@@ -676,7 +691,7 @@ except Sent:
     pass
 texts = [b["text"] for b in stub.sent[0]["messages"][0]["content"] if b["type"] == "text"]
 assert texts[0].startswith("The tote note") and texts[0].endswith("All teapots") and "Chip on lid" in texts[1], texts
-assert "tote note" in stub.sent[0]["system"] and "ASSUMPTIONS.md" in stub.sent[0]["system"]
+assert "tote note" in stub.sent[0]["system"][0]["text"] and "ASSUMPTIONS.md" in stub.sent[0]["system"][0]["text"]
 
 # --- listing check (eBay faked) ---
 reply = ET.fromstring("""<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><ActiveList>

@@ -29,6 +29,9 @@ from . import api, keychain, lookup
 # CHECKLIST.md: what every title and description must do. Either file may be missing.
 NOTES_DIR = Path(__file__).resolve().parent.parent
 NOTES = (("ASSUMPTIONS.md", "The seller's standing assumptions"), ("CHECKLIST.md", "The seller's checklist"))
+# Finished listings the seller liked, used as a style reference (not facts). Business data, so it lives in the
+# gitignored data folder; drafting works the same without it.
+EXAMPLES = NOTES_DIR / "data" / "listing_examples.json"
 
 MODELS = {
     "opus": "claude-opus-5-5",
@@ -107,8 +110,13 @@ factory tape or seals: intact ones mean NEW; if you can't tell whether it's seal
 - condition_description: one or two plain sentences on the actual condition: wear, flaws, \
 what's missing, whether it works. Base it on the photos, the seller's standing assumptions and \
 the seller's note (the note overrides the assumptions).
-- description: a short paragraph on what the item is (from labels, tags and packaging you can \
-read), then a paragraph on condition. Plain text, no headings, no marketing claims you can't see.
+- description: plain text in two paragraphs. First, what the item is, specifically: brand, \
+product line, model or item number, year, character or theme, size, material and every marking \
+you can read, plus exactly what's included (for a lot or set, list every piece and count). Then a \
+paragraph that starts "CONDITION:" and states every flaw and quirk you can see or were told: \
+scratches, chips, stains, fading, box wear, missing pieces, how it was tested or that it wasn't, \
+odd operation. Never hide a defect behind "see photos". No headings, no hype, no claims nobody \
+can see (genuine leather, official licensing, complete, rare).
 - aspects: eBay item specifics as name/values pairs, using eBay's usual names (Brand, Model, \
 Type, Color, Material, Size, Character, Franchise, Platform, MPN, Country of Origin, ...). \
 Include only values you can read or clearly see; put "Unbranded" for Brand only when there is \
@@ -128,6 +136,9 @@ ask about weight, box size or packing.
 - item_size: the item's own height, length and width in inches, estimated from the photos \
 (nearby objects, labels and typical sizes help). Used for eBay's measurement specifics; a person \
 corrects it if it matters. Never ask about measurements.
+- policy_flag: empty, unless the item looks counterfeit or unofficial (fake branded goods, \
+imitation trading cards) or is something eBay prohibits or restricts: then one plain sentence \
+saying why. Flagged items aren't listed until a person decides.
 - needs_check: at most 3 short questions, and only when the answer would change the price a lot \
 or a wrong guess would likely cause a return (e.g. which of two editions worth very different \
 amounts; whether a crack that may be a reflection is real), and only things a person can settle \
@@ -169,11 +180,12 @@ SCHEMA = {
             "required": ["height_in", "length_in", "width_in"],
             "additionalProperties": False,
         },
+        "policy_flag": {"type": "string"},
         "needs_check": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["whiteboard_notes", "title", "condition", "condition_description", "description", "aspects",
                  "category_query", "category_guess", "comp_query", "price_guess", "price_note", "package", "item_size",
-                 "needs_check"],
+                 "policy_flag", "needs_check"],
     "additionalProperties": False,
 }
 
@@ -193,6 +205,30 @@ def seller_notes(folder=None):
     return ("\n\nThe seller wrote these notes for every draft. Follow them. The standing assumptions hold for \
 every item unless its note (whiteboard or typed) says otherwise, or the photos clearly show otherwise \
 (e.g. a visible crack). Go through the checklist before you answer.\n\n" + "\n\n".join(parts))
+
+
+def style_examples(path=None):
+    """The seller's example listings as one block for the system prompt ("" without the file)."""
+    try:
+        examples = json.loads(Path(path or EXAMPLES).read_text())["examples"]
+    except (FileNotFoundError, ValueError, KeyError):
+        return ""
+    parts = []
+    for e in examples:
+        specifics = "; ".join("%s: %s" % kv for kv in (e.get("item_specifics") or {}).items())
+        parts.append("Title: %s\nCondition: %s\nDescription: %s\nItem specifics: %s\nWhy it's written this way: %s"
+                     % (e.get("title"), e.get("condition"), e.get("description"), specifics, e.get("lesson") or ""))
+    return ("\n\nListings the seller liked, as a style reference. Match how specific their titles are, the shape of \
+their descriptions (what it is in detail, then CONDITION: with every flaw), how fully they fill item specifics and \
+how careful they are about claims. Never copy facts, prices or wording from them into a different item. Some \
+end in a caution (e.g. not to claim genuine leather without a label); follow those cautions in general.\n\n"
+            + "\n\n".join(parts))
+
+
+def _system(text):
+    """The fixed instructions as a cached block: every item in a job sends the same ones, and a cache read
+    costs a tenth of fresh input."""
+    return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
 
 
 def client():
@@ -215,8 +251,12 @@ def _image_block(source):
 
 
 def cost(model, usage):
+    """USD for one request. Writing the prompt cache costs 1.25x input; reading it 0.1x."""
     price_in, price_out = PRICES[model]
-    return (usage.input_tokens * price_in + usage.output_tokens * price_out) / 1_000_000
+    cached_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    cached_read = getattr(usage, "cache_read_input_tokens", 0) or 0
+    return ((usage.input_tokens + 1.25 * cached_write + 0.1 * cached_read) * price_in
+            + usage.output_tokens * price_out) / 1_000_000
 
 
 def _category(query):
@@ -341,7 +381,7 @@ def draft(claude, model, divider, photos, tote=None, effort="medium", note=None,
     with claude.messages.stream(
         model=model,
         max_tokens=16000,
-        system=SYSTEM + seller_notes(),
+        system=_system(SYSTEM + seller_notes() + style_examples()),
         output_config={"effort": effort, "format": {"type": "json_schema", "schema": SCHEMA}},
         messages=[{"role": "user", "content": content}],
     ) as stream:
@@ -376,6 +416,8 @@ def draft(claude, model, divider, photos, tote=None, effort="medium", note=None,
     }
     if tote_note:
         item["tote_note"] = tote_note
+    if out["policy_flag"].strip():
+        item["skip"] = "Claude flagged it: " + out["policy_flag"].strip()
     fit_title(item)
     if matches:
         item["ebay_matches"] = [{k: m.get(k) for k in ("title", "price", "condition", "category", "url", "image")}
