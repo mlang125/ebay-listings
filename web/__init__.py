@@ -106,8 +106,9 @@ def draft_state(item):
 
 
 def problems(item):
-    """Reasons a draft can't be published yet."""
-    found = ["Open question: " + q for q in item.get("needs_check", [])]
+    """Reasons a draft can't be published yet. Open questions aren't among them: they're advice, which a
+    person answers or skips (eBay would refuse a listing for these, never for an open question)."""
+    found = []
     if item.get("captured") and not (item.get("drafted_by") or item.get("title")):
         found.insert(0, "Not drafted yet (shot in the app; Create drafts there)")
     if not item.get("title"):
@@ -120,7 +121,39 @@ def problems(item):
         found.append("No photos")
     if not item.get("category_id"):
         found.append("No category")
+    missing = drafter.missing_required(item)
+    if missing:
+        found.append("eBay requires these item specifics: %s" % ", ".join(missing))
     return found
+
+
+def settled_questions(item):
+    """Questions already answered or skipped on this draft: never to be asked again."""
+    return [a["question"] for a in item.get("answers") or []] + [s["question"] for s in item.get("skipped_questions") or []]
+
+
+def skip_questions(conn, item, questions, actor, user, version=None):
+    """Close open questions without answering them (no Claude call, nothing changes in the listing). They're
+    remembered, so neither drafting again nor Apply answers asks them again. An "eBay requires: ..." question
+    from an older draft becomes the required item specifics it names, which still have to be filled in.
+    Raises ValueError or drafts.Conflict. Returns how many closed."""
+    if item.get("published", {}).get(config.ENV):
+        raise ValueError("Already published; change it on eBay instead.")
+    open_now = item.get("needs_check") or []
+    chosen = [q for q in open_now if q in set(questions)]
+    if not chosen:
+        raise ValueError("Those questions aren't open any more; reload the draft.")
+    at = db.now()
+    for q in chosen:
+        if q.startswith("eBay requires: "):
+            item["required_aspects"] = list(dict.fromkeys((item.get("required_aspects") or []) + [
+                a.strip() for a in q[len("eBay requires: "):].split(",") if a.strip()]))
+    item["needs_check"] = [q for q in open_now if q not in chosen]
+    item["skipped_questions"] = (item.get("skipped_questions") or []) + [
+        {"question": q, "user": user, "at": at} for q in chosen]
+    with conn:
+        drafts.save(conn, item, actor, user, changed=["needs_check"], version=version)
+    return len(chosen)
 
 
 def _aspects_text(aspects):
@@ -522,7 +555,7 @@ def answer_questions(conn, item, answers, actor, user, version=None):
         raise ValueError("The questions changed since you loaded the page; reload and answer again.")
     model = (item.get("drafted_by") or {}).get("model") or drafter.MODELS["opus"]
     try:
-        out, run = drafter.resolve(drafter.client(), model, item, answers)
+        out, run = drafter.resolve(drafter.client(), model, item, answers, settled=settled_questions(item))
     except (RuntimeError, SystemExit) as e:
         raise ValueError("Claude couldn't apply the answers: %s" % e)
     before = {k: item.get(k) for k in drafter.RESOLVED_FIELDS + ("needs_check",)}
@@ -533,8 +566,10 @@ def answer_questions(conn, item, answers, actor, user, version=None):
         item["condition"] = before["condition"]
     drafter.fit_title(item)
     answered = {q for q, _ in answers}
-    item["needs_check"] = [q for q in open_now if q not in answered] + [
-        q for q in out["still_open"] if q.strip() and q not in open_now]
+    still = [q for q in open_now if q not in answered]
+    # Claude may raise a follow-up, but never one already answered, skipped or open, and never past the cap.
+    follow = drafter.clean_questions(out["still_open"], settled=settled_questions(item) + list(answered) + still)
+    item["needs_check"] = still + follow[:max(0, drafter.MAX_QUESTIONS - len(still))]
     at = db.now()
     item["answers"] = (item.get("answers") or []) + [
         {"question": q, "answer": a, "user": user, "at": at} for q, a in answers]
@@ -980,7 +1015,6 @@ def _routes(app):
             prev_sku=skus[pos - 1] if pos > 0 else None,
             next_sku=skus[pos + 1] if pos + 1 < len(skus) else None,
             title_max=TITLE_MAX,
-            other_problems=[p for p in problems(item) if not p.startswith("Open question: ")],
             can_resolve=g.user["role"] in ("admin", "lister"),
             resolve_cost=RESOLVE_COST,
         )
@@ -1006,6 +1040,21 @@ def _routes(app):
         except drafts.Conflict:
             flash("Someone saved this draft while you were answering, so nothing changed. Here's their version; "
                   "answer again.", "error")
+        return redirect(url_for("draft", batch=batch, sku=sku))
+
+    @app.route("/drafts/<batch>/<sku>/skip", methods=["POST"])
+    @login_required
+    def draft_skip(batch, sku):
+        """Close one open question (or all of them) without answering: free, and never asked again."""
+        item = _draft(_load_batch(batch), sku)
+        chosen = list(item.get("needs_check") or []) if request.form.get("skip_all") else request.form.getlist("skip")
+        try:
+            n = skip_questions(g.conn, item, chosen, "web", g.user["id"], version=request.form.get("version", type=int))
+            flash("Skipped %d question%s." % (n, "" if n == 1 else "s"), "ok")
+        except ValueError as e:
+            flash(str(e), "error")
+        except drafts.Conflict:
+            flash("Someone saved this draft meanwhile, so nothing was skipped. Here's their version.", "error")
         return redirect(url_for("draft", batch=batch, sku=sku))
 
     @app.route("/drafts/<batch>/delete", methods=["POST"])

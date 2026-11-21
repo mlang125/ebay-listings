@@ -51,6 +51,7 @@ struct DraftData: Codable, Hashable {
     let titleTrimmedFrom: String?
     let answers: [Answered]?
     let published: [String: PublishedListing]?
+    let estimatedAspects: [String]?
 }
 struct ConditionChoice: Codable, Hashable { let value: String; let label: String }
 struct DraftReply: Codable {
@@ -407,7 +408,10 @@ struct DraftEditor: View {
             }
             if let w = d.draft.whiteboardNotes, !w.isEmpty { LabeledContent("Note", value: w).font(.callout) }
             if let t = d.draft.toteNote, !t.isEmpty { LabeledContent("Tote note", value: t).font(.callout) }
-            ForEach(d.problems.filter { !$0.hasPrefix("Open question: ") }, id: \.self) { Text($0).foregroundStyle(.orange).font(.callout) }
+            ForEach(d.problems, id: \.self) { Text($0).foregroundStyle(.orange).font(.callout) }
+            if let e = d.draft.estimatedAspects, !e.isEmpty {
+                Text("Estimated from the photos (check if it matters): \(e.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
+            }
             if let a = d.draft.answers, !a.isEmpty {
                 DisclosureGroup("Answered questions (\(a.count))") {
                     ForEach(a, id: \.self) { Text("\($0.question) **\($0.answer)**").font(.callout) }
@@ -420,19 +424,35 @@ struct DraftEditor: View {
         Section {
             ForEach(questions, id: \.self) { q in
                 VStack(alignment: .leading) {
-                    Text(q).font(.callout)
-                    TextField("Answer (empty = skip)", text: Binding(get: { answers[q, default: ""] }, set: { answers[q] = $0 }))
+                    HStack(alignment: .top) {
+                        Text(q).font(.callout)
+                        Spacer()
+                        Button("Skip") { Task { await skip([q]) } }.buttonStyle(.bordered).disabled(busy || dirty)
+                    }
+                    TextField("Answer", text: Binding(get: { answers[q, default: ""] }, set: { answers[q] = $0 }))
                         .textFieldStyle(.roundedBorder)
                 }
             }
-            .onDelete { questions.remove(atOffsets: $0) }
             if canResolve {
                 Button("Apply answers (about \(money(0.05)))") { Task { await applyAnswers() } }
                     .disabled(busy || dirty || answers.values.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty })
             }
-        } header: { Text("Open questions") } footer: {
-            Text(dirty ? "Save your edits first; Claude rewrites the draft from the saved version." :
-                    "Claude rewrites the draft to match your answers. Swipe a question away if it's settled, then Save.")
+            if questions.count > 1 {
+                Button("Skip all") { Task { await skip(questions) } }.disabled(busy || dirty)
+            }
+        } header: { Text("Claude's questions (optional)") } footer: {
+            Text(dirty ? "Save your edits first." :
+                    "You can publish without answering. Answers go to Claude, which rewrites the draft to match. Skipping is free, and a skipped question is never asked again.")
+        }
+    }
+
+    func skip(_ chosen: [String]) async {
+        guard let version = loaded?.version else { return }
+        busy = true
+        defer { busy = false }
+        problem = await session.run {
+            fill(try await API.shared.send("POST", "/drafts/\(API.part(sku))/skip", ["version": version, "questions": chosen], as: DraftReply.self))
+            done = chosen.count == 1 ? "Skipped." : "Skipped \(chosen.count) questions."
         }
     }
 

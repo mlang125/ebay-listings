@@ -2,8 +2,11 @@
 
 One request per item: the whiteboard (divider) photo plus the item's photos go to
 Claude, which returns the draft as JSON (a fixed schema, so the reply always parses).
-eBay's Taxonomy API then picks the category ID from Claude's description of the item,
-and any item specifics that category requires but the draft lacks become open questions.
+eBay's Taxonomy API then picks the category ID from Claude's description of the item. Item
+specifics the category requires are recorded on the draft (`required_aspects`); measurements among
+them are filled from Claude's estimate of the item's size, and any still missing stop publishing
+until someone fills them in. Open questions never stop publishing; they're advice, and a person can
+skip them.
 
 The API key lives in the Keychain (service ebay-listings, account anthropic-api-key).
 """
@@ -11,6 +14,7 @@ The API key lives in the Keychain (service ebay-listings, account anthropic-api-
 import base64
 import io
 import json
+import re
 import time
 import urllib.parse
 from pathlib import Path
@@ -60,9 +64,11 @@ words people search for over clever ones; add a common synonym only if room is l
 repeated words, no punctuation names don't need, no emoji or ALL CAPS."""
 
 SYSTEM = """You write eBay listings for a small resale business that sells secondhand and \
-open-box goods. You get photos of one item and return its draft listing. A person reviews \
-every draft before it's published, so when you can't tell something from the photos, say so \
-in needs_check rather than guessing: a wrong detail in a listing causes returns.
+open-box goods. You get photos of one item and return its draft listing, ready to publish. \
+Identify the item confidently from what you can read and see: labels, markings, model numbers, \
+packaging, shape. Name the brand and product when the evidence supports it; never invent a brand, \
+model, year, rarity, licensing, material or completeness nobody can see. A person reviews every \
+draft, but their time is the scarce thing: questions are a last resort (see needs_check).
 
 The first photo is a divider photo of a small whiteboard (or a screen). Whatever is written on \
 it is the seller's note about this item: condition ("tested", "not working", "no lid", "open \
@@ -102,12 +108,17 @@ not the whole title.
 - price_guess: a starting price in USD for a fixed-price listing with calculated shipping, \
 based on what this sells for used on eBay. A person checks it against real sales.
 - package: shipping weight in ounces (item plus packing) and box size in inches. Estimate \
-from the item's apparent size; close is good enough.
-- needs_check: short questions a person must answer before listing: things that affect value \
-or accuracy that the photos, the note and the standing assumptions don't settle (which edition, \
-measurements you guessed). Never ask about something an assumption already answers (e.g. \
-whether it works) unless the photos or note give a real reason to doubt it. Empty if nothing \
-is uncertain.""".replace("{TITLE_RULES}", TITLE_RULES)
+from the item's apparent size; close is good enough. The person edits these themselves: never \
+ask about weight, box size or packing.
+- item_size: the item's own height, length and width in inches, estimated from the photos \
+(nearby objects, labels and typical sizes help). Used for eBay's measurement specifics; a person \
+corrects it if it matters. Never ask about measurements.
+- needs_check: at most 3 short questions, and only when the answer would change the price a lot \
+or a wrong guess would likely cause a return (e.g. which of two editions worth very different \
+amounts; whether a crack that may be a reflection is real), and only things a person can settle \
+by looking at the item. Never ask about weight, size, measurements, packing, the brand when the \
+photos or matches show it, what it plays or says, or anything an assumption already answers \
+(e.g. whether it works) unless the photos or note give a real reason to doubt it. Usually empty.""".replace("{TITLE_RULES}", TITLE_RULES)
 
 SCHEMA = {
     "type": "object",
@@ -136,10 +147,17 @@ SCHEMA = {
             "required": ["weight_oz", "length_in", "width_in", "height_in"],
             "additionalProperties": False,
         },
+        "item_size": {
+            "type": "object",
+            "properties": {k: {"type": "number"} for k in ("height_in", "length_in", "width_in")},
+            "required": ["height_in", "length_in", "width_in"],
+            "additionalProperties": False,
+        },
         "needs_check": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["whiteboard_notes", "title", "condition", "condition_description", "description", "aspects",
-                 "category_query", "category_guess", "comp_query", "price_guess", "package", "needs_check"],
+                 "category_query", "category_guess", "comp_query", "price_guess", "package", "item_size",
+                 "needs_check"],
     "additionalProperties": False,
 }
 
@@ -197,6 +215,59 @@ def _category(query):
 def _required_aspects(category_id):
     found = api.call("GET", "/commerce/taxonomy/v1/category_tree/0/get_item_aspects_for_category?category_id=" + category_id)
     return [a["localizedAspectName"] for a in found.get("aspects", []) if a.get("aspectConstraint", {}).get("aspectRequired")]
+
+
+MAX_QUESTIONS = 3
+# Questions people answer with the edit box anyway, so Claude must never ask them (it estimates instead).
+NEVER_ASK = re.compile(r"\b(weigh\w*|ounces?|oz|lbs?|pounds?|box size|packag\w*|packing|dimensions?|measure\w*"
+                       r"|how (tall|wide|long|big|deep|heavy)|height|width|length|depth|inches)\b", re.I)
+_SKIP_WORDS = {"the", "and", "for", "are", "was", "does", "this", "that", "with", "any", "there", "what", "which",
+               "item", "have", "has", "from", "its", "can", "you", "could", "would", "should", "please", "confirm"}
+
+
+def _words(question):
+    return {w for w in re.findall(r"[a-z0-9]+", question.lower()) if len(w) > 2 and w not in _SKIP_WORDS}
+
+
+def same_question(a, b):
+    """True when two questions ask the same thing in other words (most of their words shared)."""
+    wa, wb = _words(a), _words(b)
+    return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.5
+
+
+def clean_questions(questions, settled=()):
+    """Claude's open questions without the ones it must never ask, repeats, or anything already answered
+    or skipped (`settled`), at most MAX_QUESTIONS."""
+    kept = []
+    for q in (" ".join(str(q).split()) for q in questions):
+        if q and not NEVER_ASK.search(q) and not any(same_question(q, s) for s in list(settled) + kept):
+            kept.append(q)
+    return kept[:MAX_QUESTIONS]
+
+
+# eBay's measurement specifics, filled from Claude's estimate of the item's size instead of asking.
+SIZE_ASPECTS = {"Item Height": "height_in", "Height": "height_in", "Item Length": "length_in", "Length": "length_in",
+                "Item Width": "width_in", "Width": "width_in", "Item Depth": "width_in", "Depth": "width_in"}
+
+
+def fill_measurements(item, size):
+    """Put the size estimate into required measurement specifics the draft lacks, and note which are estimates."""
+    for name in item.get("required_aspects", []):
+        key = SIZE_ASPECTS.get(name)
+        if key and name not in item["aspects"] and (size or {}).get(key):
+            item["aspects"][name] = ["%g in" % round(size[key], 1)]
+            item.setdefault("estimated_aspects", []).append(name)
+
+
+def missing_required(item):
+    """Item specifics eBay requires for the category that the draft still lacks. Older drafts kept these
+    as an "eBay requires: ..." question instead of `required_aspects`."""
+    required = list(item.get("required_aspects") or [])
+    for q in item.get("needs_check") or []:
+        if q.startswith("eBay requires: "):
+            required += [a.strip() for a in q[len("eBay requires: "):].split(",") if a.strip()]
+    aspects = item.get("aspects") or {}
+    return [a for a in dict.fromkeys(required) if not aspects.get(a)]
 
 
 def fit_title(item):
@@ -263,7 +334,8 @@ def draft(claude, model, divider, photos, tote=None, effort="medium", note=None,
         "price": round(out["price_guess"], 2),
         "price_note": "Claude's guess; check comps",
         "package": out["package"],
-        "needs_check": list(out["needs_check"]),
+        "item_size": out["item_size"],
+        "needs_check": clean_questions(out["needs_check"]),
         "category_guess": out["category_guess"],
     }
     if tote_note:
@@ -274,11 +346,8 @@ def draft(claude, model, divider, photos, tote=None, effort="medium", note=None,
     if others:
         item["category_alternatives"] = [{"id": i, "path": p} for i, p in others]
     if category_id:
-        missing = [a for a in _required_aspects(category_id) if a not in item["aspects"]]
-        if missing:
-            item["needs_check"].append("eBay requires: %s" % ", ".join(missing))
-    else:
-        item["needs_check"].append("No eBay category found for %r" % out["category_query"])
+        item["required_aspects"] = _required_aspects(category_id)
+        fill_measurements(item, out["item_size"])
     item["drafted_by"] = run
     return item, run
 
@@ -298,8 +367,10 @@ title when buyers search for them.
 Change only what the answers affect and keep everything else as it is, word for word. Never add \
 details the answers and the draft don't give.
 - {TITLE_RULES}
-- still_open: questions the answers leave unsettled or newly raise (e.g. the answer was "not \
-sure"). Usually empty. Don't repeat questions that weren't answered; they stay open anyway.
+- still_open: almost always empty. Only a new question the answers make essential (the answer \
+was "not sure" about something that changes the price a lot). Never repeat or reword a question \
+that was answered, skipped or is still open, and never ask about weight, size, measurements or \
+packing: the person edits those directly.
 - summary: one short plain sentence on what you changed, for the person to check.""".replace("{TITLE_RULES}", TITLE_RULES)
 
 _ASPECTS = SCHEMA["properties"]["aspects"]
@@ -321,7 +392,7 @@ RESOLVE_SCHEMA = {
 RESOLVED_FIELDS = ("title", "condition", "condition_description", "description", "aspects")
 
 
-def resolve(claude, model, item, answers, effort="low"):
+def resolve(claude, model, item, answers, effort="low", settled=()):
     """Rewrite a draft from a person's answers to its open questions: one small text-only request (no
     photos), a few cents. `answers` is [(question, answer)]. Returns (new values for RESOLVED_FIELDS
     plus still_open and summary, run info)."""
@@ -330,7 +401,9 @@ def resolve(claude, model, item, answers, effort="low"):
     if item.get("tote_note"):
         current["tote_note"] = item["tote_note"]  # the item's own note (whiteboard_notes) wins over it
     text = ("The draft as it is now (JSON):\n" + json.dumps(current, indent=1) + "\n\nThe person's answers:\n"
-            + "\n".join("Q: %s\nA: %s" % qa for qa in answers) + "\n\nRevise the draft.")
+            + "\n".join("Q: %s\nA: %s" % qa for qa in answers)
+            + ("\n\nAlready settled, never ask again:\n" + "\n".join("- " + q for q in settled) if settled else "")
+            + "\n\nRevise the draft.")
     started = time.monotonic()
     with claude.messages.stream(
         model=model,

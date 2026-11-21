@@ -26,7 +26,14 @@ from ebay import api, comps, db, drafter, drafts, listings, orders, sales, tradi
 from web import create_app  # noqa: E402
 from werkzeug.datastructures import MultiDict  # noqa: E402
 import xml.etree.ElementTree as ET  # noqa: E402
-conn = db.connect(S + "/ebay.db"); db.set_password(conn, "matt", "testpass123"); db.add_user(conn, "sam", "lister"); db.set_password(conn, "sam", "testpass456"); conn.close()
+conn = db.connect(S + "/ebay.db")
+drafts.import_json(conn, os.path.join(S, "batches", "batch1", "drafts.json"), "test")  # MV-00005 may be gone for real
+from PIL import Image  # noqa: E402  (and so may its photos: grey stand-ins in the temp copy)
+for _item in json.load(open(os.path.join(S, "batches", "batch1", "drafts.json")))["items"]:
+    for _p in _item.get("photos", []):
+        if not os.path.exists(os.path.join(S, "batches", "batch1", "photos", _p)):
+            Image.new("RGB", (40, 30), "grey").save(os.path.join(S, "batches", "batch1", "photos", _p), "JPEG")
+conn.commit(); db.set_password(conn, "matt", "testpass123"); db.add_user(conn, "sam", "lister"); db.set_password(conn, "sam", "testpass456"); conn.close()
 
 calls = []
 def fake_publish(conn, batch, skus, user=None, actor="cli", log=print):
@@ -68,8 +75,8 @@ assert ev.count("signed_in") == 3 and "sign_in_failed" in ev, ev
 # --- drafts from the database ---
 check(c.get("/"), has=["Hi matt", "To ship", "batch1"])
 check(c.get("/drafts"), has=["batch1"])
-check(c.get("/drafts/batch1"), has=["MV-00005", "needs work", "published"])
-check(c.get("/drafts/batch1/MV-00005"), has=["Before publishing", "eapot", "Estimate $12.80", 'name="version"'])
+check(c.get("/drafts/batch1"), has=["MV-00005", "ready", "published"])
+check(c.get("/drafts/batch1/MV-00005"), has=["Claude's questions", "eapot", "Estimate $12.80", 'name="version"'])
 check(c.get("/drafts/batch1/MV-00001"), has=["Published as listing", "disabled"])
 assert c.get("/drafts/nope").status_code == 404 and c.get("/drafts/batch1/MV-99999").status_code == 404
 assert c.get("/photos/batch1/MV-00005-1.jpg").mimetype == "image/jpeg"
@@ -83,9 +90,19 @@ form = {"csrf": tok, "version": str(item["_version"]), "title": item["title"], "
         **{k: str(v) for k, v in item["package"].items()}}
 check(c.post("/drafts/batch1/MV-00005", data={**form, "price": "abc"}), has=["Price must be a number"])
 assert drafts.get(fresh(), "MV-00005")[1]["price"] == item["price"], "bad price must not save"
-# publish blocked while a question is open
-check(c.post("/drafts/batch1/MV-00005", data={**form, "needs_check": "Is the lid there?", "then": "publish"}, follow_redirects=True), has=["not published: Open question"])
+# an open question no longer blocks publishing: it's advice
+check(c.post("/drafts/batch1/MV-00005", data={**form, "needs_check": "Is the lid there?", "then": "publish"}, follow_redirects=True),
+      has=["published as listing 999", "Claude's questions", "Is the lid there?", "Skip all"])
+assert calls == [({"MV-00005"}, 1, "web")], calls
+calls.clear()
+# but a required item specific eBay would refuse the listing without does block it
+with fresh() as conn:
+    _, d = drafts.get(conn, "MV-00005"); d["required_aspects"] = ["Brand", "Item Height"]; drafts.save(conn, d, "test")
+check(c.post("/drafts/batch1/MV-00005", data={**form, "version": str(d["_version"]), "then": "publish"}, follow_redirects=True),
+      has=["not published: eBay requires these item specifics: Item Height"])
 assert not calls
+with fresh() as conn:
+    _, d = drafts.get(conn, "MV-00005"); d.pop("required_aspects"); drafts.save(conn, d, "test")
 # sam saved in between -> matt's stale save is refused
 v = drafts.get(fresh(), "MV-00005")[1]["_version"]
 check(sam.post("/drafts/batch1/MV-00005", data={**form, "csrf": stok, "version": str(v), "needs_check": "Sam's question"}, follow_redirects=True), has=["Saved."])
@@ -93,7 +110,7 @@ check(c.post("/drafts/batch1/MV-00005", data={**form, "version": str(v), "then":
 assert drafts.get(fresh(), "MV-00005")[1]["needs_check"] == ["Sam's question"] and not calls
 # answering the open questions: Claude (faked) rewrites the draft to match
 resolved = []
-def fake_resolve(claude, model, item, answers, effort="low"):
+def fake_resolve(claude, model, item, answers, effort="low", settled=()):
     resolved.append((model, answers))
     return {"title": "Acme Classic Teapot Sealed New in Box Ceramic White 6 Cup Kitchen Tea Pot Brewing Set",
             "condition": "NEW", "condition_description": "Factory sealed.", "description": item.get("description", ""),
@@ -118,8 +135,38 @@ assert fresh().execute("select user_id from events where entity_id='MV-00005' an
 check(c.post("/drafts/batch1/MV-00005/answers", data={**ans, "q_0": "Which year?", "a_0": "1999"}, follow_redirects=True),
       has=["Someone saved this draft while you were answering"])
 assert len(resolved) == 2, "the stale version is only noticed when saving"
+# skipping is free (no Claude) and remembered: Claude never asks it again, even reworded
+v = drafts.get(fresh(), "MV-00005")[1]["_version"]
+check(c.post("/drafts/batch1/MV-00005/skip", data={"csrf": tok, "version": str(v), "skip": "Which year?"}, follow_redirects=True),
+      has=["Skipped 1 question."])
+d = drafts.get(fresh(), "MV-00005")[1]
+assert d["needs_check"] == [] and d["skipped_questions"][0]["question"] == "Which year?" and len(resolved) == 2
+with fresh() as conn:
+    _, d = drafts.get(conn, "MV-00005"); d["needs_check"] = ["Is it chipped?", "eBay requires: Item Height"]; drafts.save(conn, d, "test")
+def fake_resolve2(claude, model, item, answers, effort="low", settled=()):
+    resolved.append(("settled", list(settled)))
+    return {"title": item["title"], "condition": item["condition"], "condition_description": "No chips.",
+            "description": item.get("description", ""), "aspects": item.get("aspects", {}), "summary": "Noted no chips.",
+            "still_open": ["What year is it from?", "How much does it weigh?", "Is the box included?"]}, {"model": model, "cost_usd": 0.03}
+drafter.resolve = fake_resolve2
+v = drafts.get(fresh(), "MV-00005")[1]["_version"]
+check(c.post("/drafts/batch1/MV-00005/answers", data={"csrf": tok, "version": str(v), "count": "1", "q_0": "Is it chipped?", "a_0": "no"},
+             follow_redirects=True), has=["Noted no chips."])
+d = drafts.get(fresh(), "MV-00005")[1]
+assert resolved[-1] == ("settled", ["Sam's question", "Which year?"]), resolved[-1]
+assert d["needs_check"] == ["eBay requires: Item Height", "Is the box included?"], d["needs_check"]
+v = d["_version"]
+check(c.post("/drafts/batch1/MV-00005/skip", data={"csrf": tok, "version": str(v), "skip_all": "1"}, follow_redirects=True),
+      has=["Skipped 2 questions.", "eBay requires these item specifics: Item Height"])
+d = drafts.get(fresh(), "MV-00005")[1]
+assert d["needs_check"] == [] and d["required_aspects"] == ["Item Height"], "an old eBay-requires question becomes a required specific"
+check(c.post("/drafts/batch1/MV-00005/skip", data={"csrf": tok, "version": str(d["_version"]), "skip": "Gone"}, follow_redirects=True),
+      has=["aren&#39;t open any more"])
+drafter.resolve = fake_resolve
 with fresh() as conn:  # put the draft back for the checks below
     _, d = drafts.get(conn, "MV-00005")
+    for k in ("skipped_questions", "required_aspects"):
+        d.pop(k, None)
     for k in ("answers", "resolved_by", "title_trimmed_from"):
         d.pop(k, None)
     d.update(title=item["title"], condition=item["condition"], needs_check=["Sam's question"], aspects=item["aspects"])
@@ -136,7 +183,8 @@ check(c.post("/drafts/batch1/publish", data={"csrf": tok}, follow_redirects=True
 check(c.post("/drafts/batch1/MV-00005/comps", data={"csrf": tok}, follow_redirects=True), has=["Price estimate updated"])
 assert calls[-1] == ("comps", {"MV-00005"}, 1)
 edits = fresh().execute("select u.name, e.data from events e join users u on u.id=e.user_id where e.entity_id='MV-00005' and e.action='edited' and e.id > ? order by e.id", (START,)).fetchall()
-assert [e[0] for e in edits] == ["matt", "sam", "matt", "matt"], [tuple(e) for e in edits]  # the last two: answers, then the save
+names = [e[0] for e in edits]  # every edit (saves, answers, skips) records who made it
+assert names.count("sam") == 1 and set(names) == {"matt", "sam"} and len(names) >= 6, [tuple(e) for e in edits]
 
 # --- items, missing, relists ---
 to_ship = orders.pick_list(fresh())
@@ -896,7 +944,8 @@ assert api_c.get("/api/v1/jobs/%d" % stale, headers=H).get_json()["job"]["status
 
 # --- API: reviewing and publishing drafts ---
 d = api_c.get("/api/v1/drafts/" + sku1.lower(), headers=H).get_json()
-assert d["sku"] == sku1 and d["batch"] == cb["name"] and d["state"] == "needs work" and "Open question: Does it work?" in d["problems"]
+assert d["sku"] == sku1 and d["batch"] == cb["name"] and d["state"] == "needs work" and d["problems"] == ["No category"], d["problems"]
+assert d["draft"]["needs_check"] == ["Does it work?"], "questions are shown, but don't make it need work"
 assert d["photos"][0]["url"].startswith("/api/v1/photos/")
 assert api_c.get("/api/v1/drafts/MV-99999", headers=H).status_code == 404
 DP = "/api/v1/drafts/" + sku1
@@ -923,6 +972,13 @@ assert r.status_code == 200, r.data
 r = r.get_json()
 assert r["summary"] == "Set to new, sealed." and r["draft"]["needs_check"] == ["Which year?"] and "answers" in r["changed"], r
 assert api_c.post(DP + "/answers", headers=H, json={"version": v, "answers": [{"question": "Which year?", "answer": "1999"}]}).status_code == 409
+v = api_c.patch(DP, headers=H, json={"version": r["version"], "needs_check": ["Q one?", "Q two?"]}).get_json()["version"]
+assert api_c.post(DP + "/skip", headers=H, json={"version": v - 1, "all": True}).status_code == 409
+assert api_c.post(DP + "/skip", headers=H, json={"version": v, "questions": "Q one?"}).status_code == 400
+r = api_c.post(DP + "/skip", headers=shp, json={"version": v, "questions": ["Q one?"]}).get_json()
+assert r["draft"]["needs_check"] == ["Q two?"] and r["draft"]["skipped_questions"][0]["question"] == "Q one?", "anyone may skip: it's free"
+r = api_c.post(DP + "/skip", headers=H, json={"version": r["version"], "all": True}).get_json()
+assert r["draft"]["needs_check"] == [] and len(r["draft"]["skipped_questions"]) == 2
 v = api_c.patch(DP, headers=H, json={"version": r["version"], "needs_check": [], "title": "Fixed title", "condition": "USED_GOOD"}).get_json()["version"]
 # drafts to review, price estimates, relists and printing, for the app
 ds = api_c.get("/api/v1/drafts", headers=H).get_json()["batches"]

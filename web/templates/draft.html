@@ -31,27 +31,30 @@
 {% elif problems and not published %}
 <div class="card warnbox">
   <strong>Before publishing:</strong>
-  {% if other_problems %}<ul>{% for p in other_problems %}<li>{{ p }}</li>{% endfor %}</ul>{% endif %}
-  {% if item.needs_check %}
+  <ul>{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% if item.needs_check and not published %}
+<div class="card">
   <form method="post" action="{{ url_for('draft_answers', batch=batch, sku=item.sku) }}" class="answers">
+    <strong>Claude's questions</strong> <span class="muted small">optional: answer, skip, or just publish</span>
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="version" value="{{ item._version }}">
     <input type="hidden" name="count" value="{{ item.needs_check|length }}">
     {% for q in item.needs_check %}
     <label>{{ q }}
       <input type="hidden" name="q_{{ loop.index0 }}" value="{{ q }}">
-      <input name="a_{{ loop.index0 }}" placeholder="Answer (leave empty to skip)" autocomplete="off" {% if not can_resolve %}disabled{% endif %}></label>
+      <span class="row"><input name="a_{{ loop.index0 }}" placeholder="Answer" autocomplete="off" {% if not can_resolve %}disabled{% endif %}>
+      <button formaction="{{ url_for('draft_skip', batch=batch, sku=item.sku) }}" name="skip" value="{{ q }}">Skip</button></span></label>
     {% endfor %}
-    {% if can_resolve %}
-    <p class="actions"><button class="primary">Apply answers</button>
-      <span class="muted small">Claude rewrites the draft to match (about {{ money(resolve_cost) }}). Save your other edits first.</span></p>
-    {% else %}
-    <p class="muted">A lister or admin applies answers. You can also settle a question yourself and delete it from the list at the bottom.</p>
-    {% endif %}
+    <p class="actions">
+      {% if can_resolve %}<button class="primary">Apply answers</button>{% endif %}
+      <button formaction="{{ url_for('draft_skip', batch=batch, sku=item.sku) }}" name="skip_all" value="1">Skip all</button>
+      <span class="muted small">{% if can_resolve %}Answers go to Claude, which rewrites the draft to match (about {{ money(resolve_cost) }}). {% endif %}Skipping is free, and a skipped question is never asked again.</span></p>
   </form>
-  {% endif %}
 </div>
 {% endif %}
+{% if item.estimated_aspects and not published %}<p class="muted small">Estimated from the photos (check if it matters): {{ item.estimated_aspects|join(', ') }}</p>{% endif %}
 {% if item.title_trimmed_from and not published %}<p class="muted small">Title was cut to {{ title_max }} characters from: {{ item.title_trimmed_from }}</p>{% endif %}
 {% if item.answers %}
 <details class="card"><summary>Answered questions ({{ item.answers|length }})</summary>

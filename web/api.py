@@ -22,7 +22,8 @@ from . import (CONDITIONS, ITEMS_SQL, ITEM_SORTS, LOCKOUT_MINUTES, MAX_FAILED_SI
                USERS_SQL, _float, _item_filters, _parse_json, _password_mark, _sku, activity_rows, attention,
                change_user, count_tote, data_checks, draft_state, edit_changes, item_action, order_by, problems,
                scrap_plan, scrap_tote, ship, sign_in_failures, sync_ebay, answer_questions,
-               draft_batches, label_sheets, sticker_sheets, relist_candidates, scrap_batch, scrap_item)
+               draft_batches, label_sheets, sticker_sheets, relist_candidates, scrap_batch, scrap_item,
+               skip_questions)
 
 blueprint = Blueprint("api", __name__, url_prefix="/api/v1")
 
@@ -1062,6 +1063,33 @@ def draft_answers(sku):
                                   "so nothing changed."}, "current": _draft_json(batch, theirs)}), 409
     batch, item = drafts.get(g.conn, item["sku"])
     return jsonify({**_draft_json(batch, item), "changed": changed, "summary": summary})
+
+
+@blueprint.route("/drafts/<sku>/skip", methods=["POST"])
+@token_required
+def draft_skip(sku):
+    """{"version", "questions": [...]} (or "all": true): close open questions without answering. Free (no
+    Claude), and a skipped question is never asked again. 409 with the current draft if someone saved since."""
+    batch, item, err = _load_draft(sku)
+    if err:
+        return err
+    body = _body()
+    version = body.get("version")
+    if not isinstance(version, int) or isinstance(version, bool):
+        return error(400, "Send the draft's version.")
+    chosen = list(item.get("needs_check") or []) if body.get("all") is True else body.get("questions")
+    if not isinstance(chosen, list) or not all(isinstance(q, str) for q in chosen):
+        return error(400, "questions is a list of the questions to skip.")
+    try:
+        skip_questions(g.conn, item, chosen, "api", g.user["id"], version=version)
+    except ValueError as e:
+        return error(400, str(e))
+    except drafts.Conflict:
+        batch, theirs = drafts.get(g.conn, item["sku"])
+        return jsonify({"error": {"code": "conflict", "message": "Someone saved this draft meanwhile, so nothing "
+                                  "was skipped."}, "current": _draft_json(batch, theirs)}), 409
+    batch, item = drafts.get(g.conn, item["sku"])
+    return jsonify(_draft_json(batch, item))
 
 
 @blueprint.route("/drafts/publish", methods=["POST"])

@@ -70,6 +70,8 @@ table.compact td { border: 0; padding: 2px 16px 2px 0; }
 .warnbox ul { margin: 6px 0; }
 .answers label { color: var(--text); }
 .answers label input { margin-top: 4px; }
+.answers .row { align-items: center; gap: 8px; }
+.answers .row input { flex: 1 1 200px; }
 
 .tag { display: inline-block; font-size: 0.75em; font-weight: 600; padding: 1px 8px; border-radius: 10px; background: var(--line); color: var(--text); vertical-align: middle; }
 .tag.ready { background: var(--ok-bg); color: var(--ok); }
