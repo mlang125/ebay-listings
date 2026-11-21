@@ -29,6 +29,8 @@ struct DraftBatchReply: Codable { let name: String; let tote: String?; let items
 struct Estimate: Codable, Hashable { let price: Double?; let range: [Double]?; let count: Int?; let confidence: String?; let checked: String? }
 struct SoldSummary: Codable, Hashable { let count: Int?; let median: Double?; let low: Double?; let high: Double?; let checked: String? }
 struct Comps: Codable, Hashable { let estimate: Estimate?; let sold: SoldSummary?; let soldUrl: String? }
+/// A live eBay listing that eBay's image search found for the item's first photo.
+struct EbayMatch: Codable, Hashable { let title: String?; let price: Double?; let condition: String?; let category: String?; let url: String? }
 struct Package: Codable, Hashable { var weightOz: Double?; var lengthIn: Double?; var widthIn: Double?; var heightIn: Double? }
 struct Answered: Codable, Hashable { let question: String; let answer: String; let at: String? }
 struct PublishedListing: Codable, Hashable { let listingId: String? }
@@ -52,6 +54,8 @@ struct DraftData: Codable, Hashable {
     let answers: [Answered]?
     let published: [String: PublishedListing]?
     let estimatedAspects: [String]?
+    let ebayMatches: [EbayMatch]?
+    let priceNote: String?
 }
 struct ConditionChoice: Codable, Hashable { let value: String; let label: String }
 struct DraftReply: Codable {
@@ -338,7 +342,9 @@ struct DraftEditor: View {
                         ForEach(conditionChoices(d), id: \.value) { Text($0.label).tag($0.value) }
                     }
                 } header: { Text("Listing") }
+                if let note = d.draft.priceNote, !note.isEmpty { Section { Text("Price: \(note)").font(.callout) } }
                 compsSection(d)
+                if let m = d.draft.ebayMatches, !m.isEmpty { matchesSection(m) }
                 Section("Condition notes") { TextField("Wear, flaws, what's missing", text: $conditionNotes, axis: .vertical).lineLimit(2...6) }
                 Section("Description") { TextField("Description", text: $description, axis: .vertical).lineLimit(5...20) }
                 Section {
@@ -444,6 +450,21 @@ struct DraftEditor: View {
             Text(dirty ? "Save your edits first." :
                     "You can publish without answering. Answers go to Claude, which rewrites the draft to match. Skipping is free, and a skipped question is never asked again.")
         }
+    }
+
+    func matchesSection(_ matches: [EbayMatch]) -> some View {
+        Section {
+            DisclosureGroup("Found on eBay from the first photo (\(matches.count))") {
+                ForEach(matches, id: \.self) { m in
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let u = m.url.flatMap(URL.init(string:)) { Link(m.title ?? "Listing", destination: u).font(.callout) }
+                        else { Text(m.title ?? "").font(.callout) }
+                        Text([money(m.price), m.condition ?? "", m.category ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } footer: { Text("Live listings that look like this item: what Claude used for the brand, words and price (asking prices, not sales).") }
     }
 
     func skip(_ chosen: [String]) async {

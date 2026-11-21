@@ -16,6 +16,16 @@
   {% endfor %}
 </div>
 {% if item.whiteboard_notes %}<p class="muted">Whiteboard: {{ item.whiteboard_notes }}</p>{% endif %}
+{% if item.ebay_matches %}
+<details class="card matches"><summary>Found on eBay from the first photo ({{ item.ebay_matches|length }})</summary>
+  <p class="muted small">Live listings that look like this item: what Claude used for the brand, words and price (asking prices, not sales).</p>
+  <ul>{% for m in item.ebay_matches %}
+    <li>{% if m.image %}<img src="{{ m.image }}" alt="" loading="lazy">{% endif %}
+      <a href="{{ m.url }}" target="_blank" rel="noopener">{{ m.title }}</a>
+      <span class="muted small">{{ money(m.price) }} · {{ m.condition or '' }} · {{ m.category or '' }}</span></li>
+  {% endfor %}</ul>
+</details>
+{% endif %}
 {% if item.tote_note %}<p class="muted">Tote note: {{ item.tote_note }}</p>{% endif %}
 
 {% if published %}

@@ -22,7 +22,7 @@ from pathlib import Path
 import anthropic
 from PIL import Image, ImageOps
 
-from . import api, keychain
+from . import api, keychain, lookup
 
 # The seller's own drafting notes, read fresh for every request so editing the files is all it takes.
 # ASSUMPTIONS.md: what to assume about every item unless its note says otherwise (working, complete...).
@@ -81,6 +81,19 @@ instead (quick tags like "Untested" plus anything they typed). Treat it exactly 
 whiteboard: copy it into whiteboard_notes and let it override the photos. Tags and text may \
 repeat each other.
 
+Matches on eBay: before you see the item, eBay's image search looks for live listings that look \
+like its first photo. When several are clearly the same product as yours, trust them over your \
+own guess for the brand, product name, model, year and the words buyers search (other sellers' \
+titles show them). Write your own title and description from that evidence; never copy one \
+whole, and never take condition, flaws or included parts from a match: those come only from \
+your photos and the notes. Ignore matches that are a different item (similar shape, other \
+product). Their prices are asking prices of active listings, not sales: for a used item, price \
+it near the low-to-middle of the close matches' prices, lower for wear or missing parts. Use \
+their item specifics as a guide to which specifics to fill and how eBay names them.
+
+When eBay's required item specifics for the category are listed, fill every one of them: from \
+labels, the matches, or your best estimate for measurements.
+
 A tote is often mostly one kind of thing, so the app's items may also come with a tote note, \
 written once for every item in the tote. It works like the item's note, except that the item's \
 own note wins wherever the two disagree. Put what applies from it into whiteboard_notes too.
@@ -107,6 +120,8 @@ clearly no brand.
 not the whole title.
 - price_guess: a starting price in USD for a fixed-price listing with calculated shipping, \
 based on what this sells for used on eBay. A person checks it against real sales.
+- price_note: one short sentence on what the price is based on (e.g. "6 close matches asking \
+$25-50; priced to sell").
 - package: shipping weight in ounces (item plus packing) and box size in inches. Estimate \
 from the item's apparent size; close is good enough. The person edits these themselves: never \
 ask about weight, box size or packing.
@@ -141,6 +156,7 @@ SCHEMA = {
         "category_guess": {"type": "string"},
         "comp_query": {"type": "string"},
         "price_guess": {"type": "number"},
+        "price_note": {"type": "string"},
         "package": {
             "type": "object",
             "properties": {k: {"type": "number"} for k in ("weight_oz", "length_in", "width_in", "height_in")},
@@ -156,7 +172,7 @@ SCHEMA = {
         "needs_check": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["whiteboard_notes", "title", "condition", "condition_description", "description", "aspects",
-                 "category_query", "category_guess", "comp_query", "price_guess", "package", "item_size",
+                 "category_query", "category_guess", "comp_query", "price_guess", "price_note", "package", "item_size",
                  "needs_check"],
     "additionalProperties": False,
 }
@@ -281,11 +297,31 @@ def fit_title(item):
     item["title"] = title
 
 
-def draft(claude, model, divider, photos, tote=None, effort="medium", note=None, tote_note=None):
+def _matches(photos, find):
+    """eBay's image search for the first photo: (matches, agreed category id, its path, required specifics,
+    problem). Any failure just means drafting without matches."""
+    if not photos or find is None:
+        return [], None, None, [], None
+    try:
+        matches, category_id, path = find(photos[0])
+        required = _required_aspects(category_id) if category_id else []
+        return matches, category_id, path, required, None
+    except Exception as e:  # network, quota, an unreadable photo: draft without matches
+        return [], None, None, [], str(e)[:200]
+
+
+def draft(claude, model, divider, photos, tote=None, effort="medium", note=None, tote_note=None, find=lookup.find):
     """Draft one item. `divider` and each photo are paths or open files; `note` is the seller's typed
     note (the phone app's replacement for the divider photo) and `tote_note` the note for its whole tote.
-    Returns (draft, run info)."""
+    `find` looks the first photo up on eBay (see lookup.find; None to skip). Returns (draft, run info)."""
+    matches, category_id, category_path, required, lookup_error = _matches(photos, find)
     content = []
+    if matches:
+        content.append({"type": "text", "text": "Matches on eBay for the first photo (live listings, asking prices):\n"
+                                                + lookup.for_prompt(matches)})
+    if required:
+        content.append({"type": "text", "text": "eBay's category for it: %s. Item specifics eBay requires there "
+                                                "(fill every one): %s" % (category_path or category_id, ", ".join(required))})
     if tote_note:
         content.append({"type": "text", "text": "The tote note (for every item in this tote; this item's own note "
                                                 "wins where they disagree):\n" + tote_note})
@@ -332,7 +368,7 @@ def draft(claude, model, divider, photos, tote=None, effort="medium", note=None,
         "aspects": {a["name"]: a["values"] for a in out["aspects"] if a["values"]},
         "comp_query": out["comp_query"],
         "price": round(out["price_guess"], 2),
-        "price_note": "Claude's guess; check comps",
+        "price_note": out["price_note"] or "Claude's guess; check comps",
         "package": out["package"],
         "item_size": out["item_size"],
         "needs_check": clean_questions(out["needs_check"]),
@@ -341,12 +377,22 @@ def draft(claude, model, divider, photos, tote=None, effort="medium", note=None,
     if tote_note:
         item["tote_note"] = tote_note
     fit_title(item)
-    (category_id, category), others = _category(out["category_query"])
-    item["category_id"], item["category"] = category_id, category
+    if matches:
+        item["ebay_matches"] = [{k: m.get(k) for k in ("title", "price", "condition", "category", "url", "image")}
+                                for m in matches[:8]]
+    if lookup_error:
+        item["lookup_error"] = lookup_error
+    (found_id, found_path), others = _category(out["category_query"])
+    if category_id:  # the matches agreed; the word search is the runner-up
+        item["category_id"], item["category"] = category_id, category_path
+        others = [(found_id, found_path)] + others if found_id and found_id != category_id else others
+    else:
+        item["category_id"], item["category"] = found_id, found_path
+        required = _required_aspects(found_id) if found_id else []
     if others:
-        item["category_alternatives"] = [{"id": i, "path": p} for i, p in others]
-    if category_id:
-        item["required_aspects"] = _required_aspects(category_id)
+        item["category_alternatives"] = [{"id": i, "path": p} for i, p in others if i][:3]
+    if item["category_id"]:
+        item["required_aspects"] = required
         fill_measurements(item, out["item_size"])
     item["drafted_by"] = run
     return item, run

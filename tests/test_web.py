@@ -186,6 +186,55 @@ edits = fresh().execute("select u.name, e.data from events e join users u on u.i
 names = [e[0] for e in edits]  # every edit (saves, answers, skips) records who made it
 assert names.count("sam") == 1 and set(names) == {"matt", "sam"} and len(names) >= 6, [tuple(e) for e in edits]
 
+# --- drafting with eBay matches (Claude and eBay faked) ---
+from types import SimpleNamespace as NS  # noqa: E402
+from ebay import lookup  # noqa: E402
+m = [{"category_id": "261688"}] * 3 + [{"category_id": "9"}] * 2
+assert lookup.pick_category(m) == "261688" and lookup.pick_category(m[2:]) is None, "a category needs 3 of the top 5"
+assert lookup._summary({"itemId": "v1|1|0", "title": "Jar", "price": {"value": "25.00"}, "leafCategoryIds": ["261688"],
+                        "categories": [{"categoryId": "261688", "categoryName": "Canisters & Jars"}]})["price"] == 25.0
+sent = {}
+class FakeStream:
+    def __init__(self, **kw): sent.update(kw)
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def get_final_message(self):
+        out = {"whiteboard_notes": "", "title": "Fun-Damental Too Talking Alligator Cookie Jar 1999 Vintage Cajun Gator",
+               "condition": "USED_GOOD", "condition_description": "Light wear.", "description": "A jar.\nCONDITION: Light wear.",
+               "aspects": [{"name": "Brand", "values": ["Fun-Damental Too"]}, {"name": "Item Height", "values": ["10 in"]}],
+               "category_query": "cookie jar", "category_guess": "Canisters & Jars", "comp_query": "talking alligator cookie jar",
+               "price_guess": 29.99, "price_note": "7 close matches asking $25-50", "package": {"weight_oz": 40, "length_in": 12, "width_in": 10, "height_in": 14},
+               "item_size": {"height_in": 10, "length_in": 6.5, "width_in": 5}, "needs_check": ["How much does it weigh?", "Does the voice box work?"]}
+        return NS(stop_reason="end_turn", usage=NS(input_tokens=1000, output_tokens=500), content=[NS(type="text", text=json.dumps(out))])
+fake_claude = NS(messages=NS(stream=lambda **kw: FakeStream(**kw)))
+real_category, real_required = drafter._category, drafter._required_aspects
+drafter._category = lambda q: (("999", "Wrong > Word Search"), [])
+drafter._required_aspects = lambda cid: ["Item Height", "Item Length", "Item Width"] if cid == "261688" else ["Brand"]
+fake_find = lambda photo: ([{"title": "Fun•Damental Too Alligator Talking Cookie Jar", "price": 49.99, "condition": "Used", "category_id": "261688",
+                             "category": "Canisters & Jars", "url": "https://www.ebay.com/itm/1", "image": None,
+                             "details": {"aspects": {"Brand": "Fun•Damental Too, Ltd."}}}] * 3, "261688", "Collectibles > Canisters & Jars")
+one_photo = os.path.join(S, "batches", "batch1", "photos", "MV-00005-1.jpg")
+new, run = drafter.draft(fake_claude, "claude-opus-5-5", None, [one_photo], note="Untested", find=fake_find)
+assert new["category_id"] == "261688" and new["category"] == "Collectibles > Canisters & Jars", "the matches pick the category"
+assert new["category_alternatives"][0]["id"] == "999", "the word search becomes the runner-up"
+assert new["required_aspects"] == ["Item Height", "Item Length", "Item Width"]
+assert new["aspects"]["Item Height"] == ["10 in"] and new["aspects"]["Item Length"] == ["6.5 in"] and new["estimated_aspects"] == ["Item Length", "Item Width"]
+assert new["needs_check"] == ["Does the voice box work?"], "never a weight question"
+assert new["price_note"] == "7 close matches asking $25-50" and len(new["ebay_matches"]) == 3 and "details" not in new["ebay_matches"][0]
+texts = [b["text"] for b in sent["messages"][0]["content"] if b["type"] == "text"]
+assert any("Matches on eBay" in t and "Brand: Fun•Damental Too" in t for t in texts) and any("fill every one" in t for t in texts)
+def broken_find(photo):
+    raise RuntimeError("eBay search failed (500)")
+new, run = drafter.draft(fake_claude, "claude-opus-5-5", None, [one_photo], find=broken_find)
+assert new["category_id"] == "999" and new["required_aspects"] == ["Brand"] and "lookup_error" in new and "ebay_matches" not in new
+drafter._category, drafter._required_aspects = real_category, real_required
+with fresh() as conn:
+    _, d = drafts.get(conn, "MV-00005"); d["ebay_matches"] = [{"title": "Look-alike Teapot <b>", "price": 20.0, "url": "https://www.ebay.com/itm/2"}]
+    drafts.save(conn, d, "test")
+check(c.get("/drafts/batch1/MV-00005"), has=["Found on eBay from the first photo (1)", "Look-alike Teapot &lt;b&gt;", "$20.00"])
+with fresh() as conn:
+    _, d = drafts.get(conn, "MV-00005"); d.pop("ebay_matches"); drafts.save(conn, d, "test")
+
 # --- items, missing, relists ---
 to_ship = orders.pick_list(fresh())
 assert to_ship, "these checks need at least one sold, unshipped item"
