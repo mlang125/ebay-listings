@@ -86,17 +86,132 @@ struct ItemList: View {
 
 struct ItemRow: View {
     let item: Item
+    @State private var searching: SimilarSearch?
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(item.sku).font(.caption.monospaced())
-                Text(label(item.status)).font(.caption).foregroundStyle(.secondary)
-                if item.missingSince != nil { Text("missing").font(.caption).foregroundStyle(.red) }
-                Spacer()
-                Text(item.tote ?? "?").font(.caption.bold())
+        HStack(alignment: .top, spacing: 8) {
+            VStack(spacing: 2) {
+                ItemThumb(sku: item.sku)
+                SimilarButton(by: "image") { searching = SimilarSearch(by: "image") }
             }
-            Text(item.title ?? "(no title)").lineLimit(2)
-            if let p = item.price { Text(money(p)).font(.caption).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(item.sku).font(.caption.monospaced())
+                    Text(label(item.status)).font(.caption).foregroundStyle(.secondary)
+                    if item.missingSince != nil { Text("missing").font(.caption).foregroundStyle(.red) }
+                    Spacer()
+                    Text(item.tote ?? "?").font(.caption.bold())
+                }
+                HStack(alignment: .top) {
+                    Text(item.title ?? "(no title)").lineLimit(2)
+                    Spacer(minLength: 0)
+                    SimilarButton(by: "title") { searching = SimilarSearch(by: "title") }
+                }
+                if let p = item.price { Text(money(p)).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .sheet(item: $searching) { s in SimilarSheet(sku: item.sku, by: s.by) }
+    }
+}
+
+/// Which eBay search sheet is open: "image" (by photo) or "title".
+struct SimilarSearch: Identifiable { let by: String; var id: String { by } }
+
+/// An item's main picture, small (its draft photo, or the listing's picture on eBay). Grey when there's none.
+struct ItemThumb: View {
+    let sku: String
+    var size: CGFloat = 44
+    var body: some View {
+        AuthImage(path: "/items/\(sku)/thumb")
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// A small icon that opens the "like this on eBay" sheet: a camera for by photo, a magnifier for by title.
+struct SimilarButton: View {
+    let by: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: by == "image" ? "camera.viewfinder" : "magnifyingglass")
+                .font(.footnote).frame(width: 32, height: 28)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(by == "image" ? "Search eBay by photo" : "Search eBay by title")
+    }
+}
+
+/// Listings like this item for sale on eBay now, item price plus shipping. Tapping one opens it in the browser;
+/// "Sold on eBay" opens eBay's sold listings for the same words.
+struct SimilarSheet: View {
+    @EnvironmentObject var session: Session
+    @Environment(\.dismiss) private var dismiss
+    let sku: String
+    let by: String
+    @State private var reply: SimilarReply?
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ProblemRow(text: problem ?? reply?.error)
+                if let reply {
+                    Section {
+                        if let q = reply.query { Text((reply.by == "image" ? "Closest match: " : "Searched: ") + "\u{201C}\(q)\u{201D}").font(.caption).foregroundStyle(.secondary) }
+                        if let m = reply.summary.median, let lo = reply.summary.low, let hi = reply.summary.high {
+                            Text("For sale now: \(reply.summary.count) · middle \(money(m)) · \(money(lo)) to \(money(hi))").font(.subheadline)
+                        } else if reply.error == nil {
+                            Text("Nothing like it for sale on eBay right now.").foregroundStyle(.secondary)
+                        }
+                        Text("Price + shipping; asking prices, not sales.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Section {
+                        ForEach(Array(reply.rows.enumerated()), id: \.offset) { _, r in SimilarRow(row: r) }
+                    }
+                } else if problem == nil {
+                    HStack { ProgressView(); Text("Searching eBay…").foregroundStyle(.secondary) }
+                }
+            }
+            .navigationTitle("Like \(sku) · by \(by == "image" ? "photo" : "title")")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                if let w = reply?.webUrl, let url = URL(string: w) {
+                    ToolbarItem(placement: .primaryAction) { Link("Sold on eBay", destination: url) }
+                }
+            }
+        }
+        .task {
+            problem = await session.run {
+                reply = try await API.shared.get("/items/\(sku)/similar?by=\(by)")
+            }
+        }
+    }
+}
+
+struct SimilarRow: View {
+    let row: SimilarListing
+    var body: some View {
+        let content = HStack(spacing: 10) {
+            AsyncImage(url: row.image.flatMap(URL.init(string:))) { img in img.resizable().scaledToFill() } placeholder: { Color.gray.opacity(0.2) }
+                .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title).font(.subheadline).lineLimit(3)
+                if let c = row.condition { Text(c).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 2) {
+                if let t = row.total { Text(money(t)).font(.subheadline.bold()) }
+                if let p = row.price {
+                    Text(money(p) + " + " + (row.shipping.map { $0 == 0 ? "free" : money($0) } ?? "ship ?"))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        if let u = row.url, let url = URL(string: u) {
+            Link(destination: url) { content }.foregroundStyle(.primary)
+        } else {
+            content
         }
     }
 }
@@ -118,6 +233,7 @@ struct ItemDetail: View {
     @State private var problem: String?
     @State private var done: String?
     @State private var printing = false
+    @State private var searching: SimilarSearch?
 
     var item: Item? { full?.item }
     var live: Bool { item?.status == "LISTED" }
@@ -128,7 +244,14 @@ struct ItemDetail: View {
             if let done { Text(done).foregroundStyle(.green) }
             if let item, let full {
                 Section {
-                    Text(item.title ?? "(no title)").font(.headline)
+                    HStack(alignment: .top, spacing: 12) {
+                        ItemThumb(sku: item.sku, size: 88)
+                        Text(item.title ?? "(no title)").font(.headline)
+                    }
+                    HStack {
+                        Button { searching = SimilarSearch(by: "image") } label: { Label("By photo", systemImage: "camera.viewfinder").lineLimit(1).fixedSize() }.buttonStyle(.bordered)
+                        Button { searching = SimilarSearch(by: "title") } label: { Label("By title", systemImage: "magnifyingglass").lineLimit(1).fixedSize() }.buttonStyle(.bordered)
+                    }
                     LabeledContent("Status", value: label(item.status))
                     LabeledContent("Tote", value: item.tote ?? "unknown")
                     if let p = item.price { LabeledContent("Price", value: money(p)) }
@@ -218,8 +341,18 @@ struct ItemDetail: View {
         }
         .navigationTitle(sku)
         .refreshable { await load() }
-        .task { await load() }
+        .task {
+            await load()
+            #if DEBUG
+            // Simulator checks: -debugSimilar image|title opens the eBay sheet on the first item opened.
+            if let by = UserDefaults.standard.string(forKey: "debugSimilar") {
+                UserDefaults.standard.removeObject(forKey: "debugSimilar")
+                searching = SimilarSearch(by: by)
+            }
+            #endif
+        }
         .sheet(isPresented: $printing) { PrintSheet(kind: .stickers, codes: [item?.sku ?? sku]) }
+        .sheet(item: $searching) { s in SimilarSheet(sku: sku, by: s.by) }
     }
 
     /// Only the record fields that changed.

@@ -1,0 +1,27 @@
+{# The eBay popup's contents (fetched into the dialog in base.html). #}
+<div class="similar-head">
+  <div>
+    <strong>Like {{ sku }} on eBay</strong> <span class="muted">· by {{ 'photo' if s.by == 'image' else 'title' }}</span>
+    {% if s.query %}<div class="small muted">{% if s.by == 'image' %}Closest match: {% else %}Searched: {% endif %}“{{ s.query }}”</div>{% endif %}
+  </div>
+  {% if s.web_url %}<a class="button" href="{{ s.web_url }}" target="_blank" rel="noopener" title="eBay's sold listings for these words, in a new tab">Sold on eBay ↗</a>{% endif %}
+</div>
+{% if s.error %}
+  <p class="flash error">{{ s.error }}</p>
+{% elif not s.rows %}
+  <p class="muted">Nothing like it for sale on eBay right now.</p>
+{% else %}
+  <p class="small">For sale now: <strong>{{ s.summary.count }}</strong>{% if s.summary.count %} · middle {{ money(s.summary.median) }} · {{ money(s.summary.low) }} to {{ money(s.summary.high) }}{% endif %}
+    <span class="muted">(price + shipping; asking prices, not sales)</span></p>
+  <table class="similar">
+    <tr><th></th><th>Listing</th><th class="num">Price + ship</th></tr>
+    {% for r in s.rows %}
+    <tr>
+      <td class="pic">{% if r.image %}<img class="thumb" src="{{ r.image }}" alt="" loading="lazy" width="44" height="44" referrerpolicy="no-referrer">{% endif %}</td>
+      <td><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a>{% if r.condition %}<div class="small muted">{{ r.condition }}</div>{% endif %}</td>
+      <td class="num nowrap">{% if r.total is not none %}<strong>{{ money(r.total) }}</strong>
+        <div class="small muted">{{ money(r.price) }} + {% if r.shipping is none %}ship ?{% elif r.shipping == 0 %}free{% else %}{{ money(r.shipping) }}{% endif %}</div>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+{% endif %}

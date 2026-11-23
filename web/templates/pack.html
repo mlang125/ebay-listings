@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Pack{% endblock %}
+{% from "_macros.html" import thumb with context %}
 {% block body %}
 <h1>Pack</h1>
 <p class="muted">Pick what you're doing, then enter or scan each item's SKU. Only sold items waiting to ship change.</p>
@@ -21,7 +22,7 @@
 {% if left %}
 <table class="itemrows">
   {% for r in left %}
-  <tr><td class="nowrap"><a href="{{ url_for('item', sku=r.sku) }}">{{ r.sku }}</a>{% if r.missing_since %} <span class="tag needs-work">missing</span>{% endif %}</td>
+  <tr><td class="nowrap">{{ thumb(r.sku, search=False) }}<a href="{{ url_for('item', sku=r.sku) }}">{{ r.sku }}</a>{% if r.missing_since %} <span class="tag needs-work">missing</span>{% endif %}</td>
     <td class="nowrap">{{ r.tote or '?' }}</td><td><span class="tag">{{ r.status|replace('_', ' ')|lower }}</span></td>
     <td class="title">{{ r.title }}</td><td class="nowrap small">ship by {{ r.ship_by or '?' }}</td></tr>
   {% endfor %}

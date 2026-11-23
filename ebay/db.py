@@ -212,6 +212,11 @@ MIGRATIONS = [
         UNIQUE (order_id, tracking_number)
     );
     """,
+    """
+    -- The listing's main picture on eBay (from eBay, read only), for thumbnails next to the item.
+    -- NULL: not looked up yet; '': eBay has none (the listing is long gone).
+    ALTER TABLE items ADD COLUMN image_url TEXT;
+    """,
 ]
 
 

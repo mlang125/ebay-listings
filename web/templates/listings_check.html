@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Listings on eBay{% endblock %}
-{% from "_macros.html" import tick, tick_all with context %}
+{% from "_macros.html" import tick, tick_all, thumb with context %}
 {% block body %}
 <h1>Listings on eBay</h1>
 <p>eBay has <strong>{{ d.live }}</strong> live listings; we have <strong>{{ d.listed }}</strong> items marked listed.
@@ -18,7 +18,7 @@
     <tr>{{ tick_all() }}<th>SKU</th><th>Tote</th><th>Listing</th><th>Title</th></tr>
     {% for r in d.not_live %}
     <tr><td class="tick"><input type="checkbox" name="sku" value="{{ r.sku }}" checked aria-label="Tick {{ r.sku }}" onchange="bulkCount(this.form)"></td>
-      <td class="nowrap"><a href="{{ url_for('item', sku=r.sku) }}">{{ r.sku }}</a></td><td class="nowrap">{{ r.tote or '?' }}</td>
+      <td class="nowrap">{{ thumb(r.sku, search=False) }}<a href="{{ url_for('item', sku=r.sku) }}">{{ r.sku }}</a></td><td class="nowrap">{{ r.tote or '?' }}</td>
       <td class="nowrap small">{{ r.listing_id or 'none' }}</td><td class="title">{{ r.title }}</td></tr>
     {% endfor %}
   </table>

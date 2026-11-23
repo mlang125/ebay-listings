@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Relists{% endblock %}
+{% from "_macros.html" import thumb, title_search with context %}
 {% block body %}
 <h1>Cancelled and returned items</h1>
 <p class="muted">Items that came back to us unsold. Link each one to the SKU it was relisted under, so it stops showing here.
@@ -28,10 +29,10 @@
   <tr><th>SKU</th><th>Status</th><th>Tote</th><th>Title</th></tr>
   {% for r in rows %}
   <tr>
-    <td><a href="{{ url_for('item', sku=r.sku) }}">{{ r.sku }}</a></td>
+    <td class="nowrap">{{ thumb(r.sku) }}<a href="{{ url_for('item', sku=r.sku) }}">{{ r.sku }}</a></td>
     <td>{{ r.status }}{% if r.missing_since %} <span class="tag needs-work">missing</span>{% endif %}</td>
     <td>{% if r.tote %}<a href="{{ url_for('tote', code=r.tote) }}">{{ r.tote }}</a>{% else %}<span class="muted">?</span>{% endif %}</td>
-    <td>{{ r.title }}</td>
+    <td>{{ r.title }} {{ title_search(r.sku) }}</td>
   </tr>
   {% else %}
   <tr><td colspan="4" class="muted">Nothing waiting.</td></tr>

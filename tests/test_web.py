@@ -9,6 +9,7 @@ today's data (batch1's drafts, MV-01074 relisted as MV-00852, an item waiting to
 update them when the data moves on.
 """
 
+import io
 import json
 import os
 import re
@@ -22,7 +23,7 @@ S = tempfile.mkdtemp(prefix="ebay-webtest-")
 shutil.copy(os.path.join(ROOT, "data", "ebay.db"), os.path.join(S, "ebay.db"))
 shutil.copytree(os.path.join(ROOT, "batches", "batch1"), os.path.join(S, "batches", "batch1"))
 
-from ebay import api, comps, db, drafter, drafts, listings, orders, sales, trading  # noqa: E402
+from ebay import api, comps, db, drafter, drafts, images, listings, lookup, orders, sales, similar, trading  # noqa: E402
 from web import create_app, draft_state as drafts_state  # noqa: E402
 from werkzeug.datastructures import MultiDict  # noqa: E402
 import xml.etree.ElementTree as ET  # noqa: E402
@@ -43,6 +44,19 @@ listings.publish = fake_publish
 trading.active_listings = lambda: [{"listing_id": "1", "sku": "x", "quantity": 1, "title": "x"}]
 trading.unsold_listings = lambda days=60: []
 comps.refresh_active = lambda conn, batch, skus, log=print, user=None, actor="cli": calls.append(("comps", skus, user))
+# eBay's Browse API is faked everywhere too: pictures for every listing, and two search results (one of them ours).
+browse_calls = []
+def fake_browse(method, path, body=None):
+    browse_calls.append(path)
+    if path.startswith("/item/get_item_by_legacy_id"):
+        return {"image": {"imageUrl": "https://i.ebayimg.com/images/g/PIC%s/s-l1600.jpg" % path.rsplit("=", 1)[1]}}
+    return {"itemSummaries": [
+        {"itemId": "v1|5|0", "legacyItemId": "5", "title": "Blue Glass Jar, Vintage", "price": {"value": "20.00"},
+         "shippingOptions": [{"shippingCost": {"value": "5.00"}}], "itemWebUrl": "https://www.ebay.com/itm/5",
+         "condition": "Used", "image": {"imageUrl": "https://i.ebayimg.com/images/g/BBB/s-l1600.jpg"}},
+        {"itemId": "v1|6|0", "legacyItemId": OUR_LISTING, "title": "Our own jar", "price": {"value": "1.00"}}]}
+lookup._browse = fake_browse
+OUR_LISTING = "our-listing-id"  # set to a real one of ours below
 app = create_app(db_path=S + "/ebay.db", batches_dir=S + "/batches", inbox_dir=S + "/inbox")
 
 def csrf(html): return re.search(r'name="csrf" value="([^"]+)"', html).group(1)
@@ -311,7 +325,7 @@ t = check(c.get("/totes?sort=on_hand&dir=desc"), has=["Listed value", 'class="to
 listed = [int(x) for x in re.findall(r'<a href="/totes/[A-Z0-9]+">[A-Z0-9]+</a>(?:[^<]|<span[^>]*>[^<]*</span>)*</td>\s*<td class="num">(\d+)</td>', t)]
 assert len(listed) > 5 and listed == sorted(listed, reverse=True), listed[:10]
 tt = check(c.get("/totes/OT?sort=title"))
-titles = re.findall(r'<td class="title">([^<]*)</td>', tt)
+titles = [x.strip() for x in re.findall(r'<td class="title">([^<]*)<', tt)]
 assert len(titles) > 5 and [x.lower() for x in titles] == sorted(x.lower() for x in titles), titles[:5]
 
 # --- item filters ---
@@ -697,6 +711,8 @@ delivered = {"statusCategory": "Delivered", "status": "Delivered, In/At Mailbox"
 assert tracking.read(label_only)["scanned_at"] is None and tracking.read(label_only)["delivered_at"] is None
 assert tracking.read(accepted)["scanned_at"] == "2026-11-21T15:30:00" and tracking.read(accepted)["delivered_at"] is None
 assert tracking.read(delivered)["delivered_at"] == "2026-11-23T12:00:00"
+with fresh() as conn:  # only the test shipment: the real copy's own would be tracked (and counted) too
+    conn.execute("delete from shipments where order_id != 'TEST-50'")
 tracking.configured = lambda: True
 tracking._fetch = lambda n: label_only
 c.post("/sync", data={"csrf": tok, "back": "/"})
@@ -752,12 +768,14 @@ assert "tote note" in stub.sent[0]["system"][0]["text"] and "ASSUMPTIONS.md" in 
 
 # --- listing check (eBay faked) ---
 reply = ET.fromstring("""<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><ActiveList>
-  <ItemArray><Item><ItemID>111</ItemID><SKU>MV-1</SKU><Title>A</Title><QuantityAvailable>2</QuantityAvailable></Item>
+  <ItemArray><Item><ItemID>111</ItemID><SKU>MV-1</SKU><Title>A</Title><QuantityAvailable>2</QuantityAvailable>
+  <PictureDetails><GalleryURL>https://i.ebayimg.com/images/g/A/s-l140.jpg</GalleryURL></PictureDetails></Item>
   <Item><ItemID>222</ItemID><Title>B</Title><Quantity>3</Quantity><SellingStatus><QuantitySold>1</QuantitySold></SellingStatus></Item></ItemArray>
   <PaginationResult><TotalNumberOfPages>5</TotalNumberOfPages></PaginationResult></ActiveList></GetMyeBaySellingResponse>""")
 found, pages = trading.parse_active(reply)
-assert pages == 5 and found == [{"listing_id": "111", "sku": "MV-1", "quantity": 2, "title": "A"},
-                                {"listing_id": "222", "sku": None, "quantity": 2, "title": "B"}], found
+assert pages == 5 and found == [{"listing_id": "111", "sku": "MV-1", "quantity": 2, "title": "A",
+                                 "image": "https://i.ebayimg.com/images/g/A/s-l140.jpg"},
+                                {"listing_id": "222", "sku": None, "quantity": 2, "title": "B", "image": None}], found
 try:
     trading._call("EndItem", "")
     raise AssertionError("only read calls may go to the Trading API")
@@ -1287,6 +1305,60 @@ r = c.post("/drafts/batch1/delete", data={"csrf": tok}, follow_redirects=True)
 for sku in published_skus:
     assert fresh().execute("select 1 from items where sku = ?", (sku,)).fetchone(), sku + " was published, so it stays"
 assert fresh().execute("select 1 from batches where name = 'batch1'").fetchone(), "a batch with published items stays"
+
+# --- thumbnails and "like this on eBay" (eBay faked) ---
+OUR_LISTING = fresh().execute("select listing_id from listings limit 1").fetchone()[0]
+pic = lambda sku: fresh().execute("select image_url from items where sku = ?", (sku,)).fetchone()[0]
+k = fresh()
+k.execute("update items set image_url = NULL"); k.commit()
+assert images.sized("https://i.ebayimg.com/images/g/X/s-l1600.jpg", 140) == "https://i.ebayimg.com/images/g/X/s-l140.jpg"
+trading.active_listings = lambda: [{"listing_id": OUR_LISTING, "sku": "x", "quantity": 1, "title": "x",
+                                    "image": "https://i.ebayimg.com/images/g/LIVE/s-l140.jpg"}]
+browse_calls.clear()
+k = fresh(); n = images.fill(k, user=1, limit=3, log=lambda *a: None); k.close()
+assert n == 4 and len(browse_calls) == 3, (n, browse_calls)  # the live one from the list, 3 one by one (the limit)
+our_sku = fresh().execute("select sku from listings where listing_id = ?", (OUR_LISTING,)).fetchone()[0]
+assert pic(our_sku) == "https://i.ebayimg.com/images/g/LIVE/s-l500.jpg", pic(our_sku)
+assert fresh().execute("select count(*) from events where action = 'pictures_found'").fetchone()[0] >= 1
+def gone(method, path, body=None):
+    browse_calls.append(path); raise RuntimeError("eBay search failed (404): not found")
+lookup._browse, browse_calls[:] = gone, []
+k = fresh(); assert images.fill(k, limit=2, log=lambda *a: None) == 0; k.close()
+assert fresh().execute("select count(*) from items where image_url = ''").fetchone()[0] == 2, "gone from eBay: remembered"
+lookup._browse = fake_browse
+trading.active_listings = lambda: [{"listing_id": "1", "sku": "x", "quantity": 1, "title": "x"}]
+r = c.get("/items/%s/thumb" % our_sku)
+assert r.status_code == 302 and r.headers["Location"].endswith("/LIVE/s-l140.jpg") and "max-age" in r.headers["Cache-Control"]
+nopic = fresh().execute("select sku from items i where image_url is null and not exists"
+                        " (select 1 from drafts d where d.sku = i.sku) limit 1").fetchone()[0]
+assert c.get("/items/%s/thumb" % nopic).status_code == 404
+local = next(i for i in drafts.load(fresh(), "batch1")["items"] if i.get("photos")
+             and fresh().execute("select 1 from items where sku = ?", (i["sku"],)).fetchone())["sku"]
+r = c.get("/items/%s/thumb" % local)
+assert r.status_code == 200 and r.mimetype == "image/jpeg", "a draft's own photo, made small"
+assert os.listdir(os.path.join(S, "thumbs")), "kept for next time"
+body = check(c.get("/items?q=" + our_sku), has=['class="thumb"', "/items/%s/thumb" % our_sku, "by=image", "by=title", 'id="similar"'])
+check(c.get("/items/" + our_sku), has=["By photo", "By title", "/LIVE/s-l500.jpg"])
+check(c.get("/picklist"))
+browse_calls.clear(); similar._cache.clear()
+body = check(c.get("/items/%s/similar?by=title" % our_sku), has=["Blue Glass Jar, Vintage", "$25.00", "$20.00 + $5.00",
+                                                                  "Sold on eBay", "LH_Sold=1", "For sale now: <strong>1</strong>"])
+assert "Our own jar" not in body, "our own listings are left out"
+check(c.get("/items/%s/similar?by=title" % our_sku)); assert len(browse_calls) == 1, "reopening uses the kept results"
+assert similar.query_words("Vintage Pyrex 'Gooseberry' Cinderella Bowl 444, 4 Qt (Pink/White) USA Made Nice!") == \
+    "Vintage Pyrex 'Gooseberry' Cinderella Bowl 444 4 Qt"
+similar.images.search_source = lambda conn, sku, d=None: io.BytesIO(open(os.path.join(S, "thumbs", os.listdir(os.path.join(S, "thumbs"))[0]), "rb").read())
+body = check(c.get("/items/%s/similar?by=image" % our_sku), has=["by photo", "Closest match", "Blue Glass Jar"])
+assert any("search_by_image" in p for p in browse_calls)
+similar.images.search_source = lambda conn, sku, d=None: None
+similar._cache.clear()
+check(c.get("/items/%s/similar?by=image" % our_sku), has=["no photo to search with"])
+r = api_c.get("/api/v1/items/%s/similar?by=title" % our_sku, headers=H).get_json()
+assert r["rows"][0]["total"] == 25.0 and r["summary"]["count"] == 1 and "LH_Sold=1" in r["web_url"], r
+assert api_c.get("/api/v1/items/MV-99999/similar", headers=H).status_code == 404
+assert api_c.get("/api/v1/items/%s/thumb" % our_sku, headers=H).status_code == 302
+assert api_c.get("/api/v1/items/%s/thumb" % nopic, headers=H).status_code == 404
+assert api_c.get("/api/v1/items/%s" % our_sku, headers=H).get_json()["item"]["image_url"].endswith("s-l500.jpg")
 
 c.post("/logout", data={"csrf": tok}); assert c.get("/").status_code == 302
 print("all checks passed")

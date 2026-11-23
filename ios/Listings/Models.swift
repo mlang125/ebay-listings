@@ -26,7 +26,28 @@ struct Item: Codable, Identifiable, Hashable {
     var listingId: String? = nil
     var relistedAs: String? = nil
     var lastChange: String? = nil
+    var imageUrl: String? = nil
 }
+
+/// Listings like one of ours for sale on eBay now (GET /items/<sku>/similar?by=image|title).
+struct SimilarReply: Codable {
+    let by: String
+    let query: String?
+    let rows: [SimilarListing]
+    let summary: SimilarSummary
+    let webUrl: String?
+    let error: String?
+}
+struct SimilarListing: Codable, Hashable {
+    let title: String
+    let price: Double?
+    let shipping: Double?
+    let total: Double?
+    let condition: String?
+    let url: String?
+    let image: String?
+}
+struct SimilarSummary: Codable { let count: Int; var median: Double? = nil; var low: Double? = nil; var high: Double? = nil }
 
 /// Any JSON value, for event details whose shape varies.
 enum JSONValue: Codable, Hashable {

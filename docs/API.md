@@ -45,6 +45,8 @@ app should show its sign-in screen. Failed sign-ins count toward the same lockou
 |---|---|---|
 | GET | /items | Search and filter: `q`, `status` (or `ON_HAND`, `MISSING`, `SUGGESTED`), `tote` (`?` = unknown), `min_price`, `max_price`, `min_days`, `sort`, `dir` |
 | GET | /items/{sku} | One item with its listings, sales, history and photos |
+| GET | /items/{sku}/thumb | The item's thumbnail: a small JPEG of its draft photo, or a redirect to its picture on eBay (`image_url`, sized down). 404 when it has none |
+| GET | /items/{sku}/similar?by=image\|title | Listings like it for sale on eBay now (reads only, kept 30 minutes): `{"by", "query", "rows": [{"title", "price", "shipping", "total", "condition", "url", "image"}], "summary": {"count", "median", "low", "high"}, "web_url", "error"}`. Totals are price plus the cheapest shipping (to a mid-country buyer; `shipping` null when unknown). Our own listings are left out. `web_url` is eBay's sold listings for `query` (for a photo search, the closest match's first words: eBay's image-search pages can't be linked to). `error` is set, with 200, when there's no photo or eBay didn't answer |
 | GET | /totes | Every tote and place with counts |
 | GET | /totes/{code} | What's in a tote, plus its recent history |
 | PATCH | /items/{sku} | Edit our records: any of `title`, `price`, `cost`, `cost_note`, `notes` (empty cost or price = unknown). Title and price only when the item isn't live on eBay. -> `{"item", "changed": [...]}` |

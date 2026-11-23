@@ -57,3 +57,22 @@
   }
 </script>
 {%- endmacro %}
+
+{# An item's thumbnail with a button that searches eBay by its photo. Put it before the SKU.
+   No picture: a blank square, and the photo button hides. #}
+{% macro thumb(sku, search=True) -%}
+<span class="thumbwrap"><img class="thumb" src="{{ url_for('thumb', sku=sku) }}" alt="" loading="lazy" width="44" height="44"
+  onerror="this.parentNode.classList.add('nopic'); this.removeAttribute('src')">
+{%- if search %}<button type="button" class="iconbtn photo-search" data-similar="{{ url_for('similar_listings', sku=sku, by='image') }}"
+  onclick="openSimilar(this)" title="Listings like this on eBay, by photo" aria-label="Search eBay by photo for {{ sku }}">
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13.2" r="3.4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+</button>{% endif %}</span>
+{%- endmacro %}
+
+{# A button that searches eBay by the item's title. Put it after the title. #}
+{% macro title_search(sku) -%}
+<button type="button" class="iconbtn" data-similar="{{ url_for('similar_listings', sku=sku, by='title') }}"
+  onclick="openSimilar(this)" title="Listings like this on eBay, by title" aria-label="Search eBay by title for {{ sku }}">
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15 15l5 5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+</button>
+{%- endmacro %}

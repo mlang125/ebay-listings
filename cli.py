@@ -16,6 +16,7 @@
   .venv/bin/python cli.py import-orders <report.csv> [sheet.csv "<last binned title>"]
                                              orders and sold items from Seller Hub's Orders report (no buyer details kept)
   .venv/bin/python cli.py sync [DAYS]                pulls eBay orders from the last DAYS days (default 90; 365 or more for everything)
+  .venv/bin/python cli.py pictures                    looks up each item's main picture on eBay for thumbnails (reads only)
   .venv/bin/python cli.py picklist [DAYS]            sold, unshipped items by tote; DAYS: only those due within N days (0 = today)
   .venv/bin/python cli.py items [STATUS]              lists items (all, or one status such as PENDING or LISTED)
   .venv/bin/python cli.py history <SKU>               shows an item's event log
@@ -49,7 +50,7 @@ import os
 import sys
 import webbrowser
 
-from ebay import api, auth, comps, config, db, drafts, importer, listings, orders, sales, setup
+from ebay import api, auth, comps, config, db, drafts, images, importer, listings, orders, sales, setup
 
 
 def cmd_login():
@@ -151,6 +152,13 @@ def cmd_sync(days="90"):
         print("  %s  %s -> %s  %s" % (sku, before, after, title))
     for sku, title in orders.sync_ended(conn, _user(conn)):
         print("  %s  LISTED -> ENDED (ended on eBay)  %s" % (sku, title))
+
+
+def cmd_pictures():
+    conn = db.connect()
+    found = images.fill(conn, _user(conn))
+    left = conn.execute("SELECT COUNT(*) FROM items WHERE image_url IS NULL OR image_url = ''").fetchone()[0]
+    print("%d items got a picture; %d have none (no listing, or gone from eBay)." % (found, left))
 
 
 def cmd_picklist(days=None):
@@ -425,6 +433,7 @@ COMMANDS = {
     "import-listings": cmd_import_listings,
     "import-orders": cmd_import_orders,
     "sync": cmd_sync,
+    "pictures": cmd_pictures,
     "picklist": cmd_picklist,
     "items": cmd_items,
     "history": cmd_history,

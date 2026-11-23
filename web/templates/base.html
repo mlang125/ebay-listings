@@ -42,5 +42,23 @@
     {% endwith %}
     {% block body %}{% endblock %}
   </main>
+  {% if g.user and not printing %}
+  <dialog id="similar" class="similar-dialog" aria-label="Listings like this on eBay" onclick="if (event.target === this) this.close()">
+    <button type="button" class="link similar-close" onclick="this.closest('dialog').close()" aria-label="Close">✕</button>
+    <div class="similar-body"></div>
+  </dialog>
+  <script>
+    // The eBay popup: fetch /items/<sku>/similar?by=image|title and show it. Reads only.
+    function openSimilar(button) {
+      var dialog = document.getElementById('similar'), body = dialog.querySelector('.similar-body');
+      body.innerHTML = '<p class="muted">Searching eBay…</p>';
+      dialog.showModal();
+      fetch(button.dataset.similar, {credentials: 'same-origin'})
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+        .then(function (html) { body.innerHTML = html; })
+        .catch(function () { body.innerHTML = '<p class="flash error">Couldn\'t reach eBay. Try again in a moment.</p>'; });
+    }
+  </script>
+  {% endif %}
 </body>
 </html>

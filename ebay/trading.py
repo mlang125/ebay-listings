@@ -55,7 +55,8 @@ def parse_active(root):
             sold = int(item.findtext(NS + "SellingStatus/" + NS + "QuantitySold") or 0)
             quantity = listed - sold
         out.append({"listing_id": item.findtext(NS + "ItemID"), "sku": item.findtext(NS + "SKU"),
-                    "quantity": int(quantity), "title": item.findtext(NS + "Title")})
+                    "quantity": int(quantity), "title": item.findtext(NS + "Title"),
+                    "image": item.findtext(NS + "PictureDetails/" + NS + "GalleryURL")})
     pages = int(active.findtext(NS + "PaginationResult/" + NS + "TotalNumberOfPages") or 1)
     return out, pages
 

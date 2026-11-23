@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Checks{% endblock %}
-{% from "_macros.html" import tick, tick_all, bulk_bar with context %}
+{% from "_macros.html" import tick, tick_all, bulk_bar, thumb with context %}
 {% block body %}
 <div class="head">
   <h1>Checks</h1>
@@ -23,7 +23,7 @@
   <table class="itemrows">
     <tr>{{ tick_all() }}<th>SKU</th><th>Title</th><th></th></tr>
     {% for r in rows %}
-    <tr>{{ tick(r[0]) }}<td class="nowrap"><a href="{{ url_for('item', sku=r[0]) }}">{{ r[0] }}</a></td><td class="title">{{ r[1] or '(no title)' }}</td>
+    <tr>{{ tick(r[0]) }}<td class="nowrap">{{ thumb(r[0], search=False) }}<a href="{{ url_for('item', sku=r[0]) }}">{{ r[0] }}</a></td><td class="title">{{ r[1] or '(no title)' }}</td>
         <td class="muted small">{{ r[2] if r[2] is not none else '' }}</td></tr>
     {% endfor %}
   </table>

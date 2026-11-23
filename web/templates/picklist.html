@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Pick list {{ today }}{% endblock %}
+{% from "_macros.html" import thumb with context %}
 {% block body %}
 <div class="head noprint">
   <h1>Pick list</h1>
@@ -32,7 +33,7 @@
     {% for r in rows %}
     <tr class="{{ 'overdue' if r.ship_by and r.ship_by < today else '' }}">
       <td class="box"><span class="onlyprint">☐</span><input type="checkbox" form="pickbulk" name="sku" value="{{ r.sku }}" class="noprint" aria-label="Tick {{ r.sku }}"></td>
-      <td class="nowrap"><strong>{{ r.sku }}</strong>{% if r.missing_since %} <span class="tag needs-work">missing</span>{% endif %}</td>
+      <td class="nowrap">{{ thumb(r.sku, search=False) }}<strong>{{ r.sku }}</strong>{% if r.missing_since %} <span class="tag needs-work">missing</span>{% endif %}</td>
       <td>{{ r.title }}</td>
       <td class="nowrap">ship by {{ r.ship_by or '?' }}{% if r.tracking %}<br><span class="muted small" title="{{ r.tracking }}">label: {{ r.carrier_status or 'not scanned yet' }}</span>{% endif %}</td>
       <td class="nowrap small">order {{ r.order_id }}</td>

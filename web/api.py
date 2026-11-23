@@ -16,12 +16,12 @@ import threading
 from flask import Blueprint, current_app, g, jsonify, render_template, request, send_from_directory, url_for
 from werkzeug.security import check_password_hash
 
-from ebay import api as ebay_api, capture, comps, config, db, drafts, jobs, listings, orders, sales, trading
+from ebay import api as ebay_api, capture, comps, config, db, drafts, jobs, listings, orders, sales, similar, trading
 
 from . import (CONDITIONS, ITEMS_SQL, ITEM_SORTS, LOCKOUT_MINUTES, MAX_FAILED_SIGN_INS, TITLE_MAX, TOTE_SORTS,
                USERS_SQL, _float, _item_filters, _parse_json, _password_mark, _sku, activity_rows, attention,
                change_user, count_tote, data_checks, draft_state, edit_changes, item_action, order_by, problems,
-               scrap_plan, scrap_tote, ship, sign_in_failures, sync_ebay, answer_questions,
+               scrap_plan, scrap_tote, ship, sign_in_failures, sync_ebay, thumb_response, answer_questions,
                draft_batches, label_sheets, sticker_sheets, relist_candidates, scrap_batch, scrap_item,
                skip_questions)
 
@@ -77,7 +77,7 @@ def _user_json(u):
 
 ITEM_FIELDS = ("sku", "title", "status", "tote", "price", "quantity", "condition", "category", "notes", "cost",
                "cost_note", "missing_since", "relisted_as", "listing_id", "days_listed", "last_change",
-               "suggested_price", "created_at", "updated_at")
+               "suggested_price", "created_at", "updated_at", "image_url")
 
 
 def _item_json(row):
@@ -234,6 +234,24 @@ def item_edit(sku):
     except ValueError as e:
         return error(400, str(e))
     return _item_reply(sku, changed=changed)
+
+
+@blueprint.route("/items/<sku>/thumb")
+@token_required
+def item_thumb(sku):
+    """The item's thumbnail: a small JPEG, or a redirect to eBay's picture (no sign-in needed there)."""
+    return thumb_response(g.conn, _sku(sku), g.batches_dir, current_app.config["DB_PATH"]) or error(404, "No picture yet.")
+
+
+@blueprint.route("/items/<sku>/similar")
+@token_required
+def item_similar(sku):
+    """Listings like this item for sale on eBay now, by photo (?by=image) or title (?by=title). Reads only."""
+    sku = _sku(sku)
+    if g.conn.execute("SELECT 1 FROM items WHERE sku = ?", (sku,)).fetchone() is None and drafts.get(g.conn, sku)[1] is None:
+        return error(404, "No item %s." % sku)
+    found = similar.find(g.conn, sku, "image" if request.args.get("by") == "image" else "title", g.batches_dir)
+    return jsonify({**found, "sku": sku})
 
 
 @blueprint.route("/items/<sku>/<action>", methods=["POST"])

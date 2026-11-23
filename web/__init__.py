@@ -16,13 +16,13 @@ import secrets
 import shutil
 
 import segno
-from flask import Flask, abort, flash, g, redirect, render_template, request, send_from_directory, session, url_for
+from flask import Flask, abort, flash, g, redirect, render_template, request, send_file, send_from_directory, session, url_for
 from markupsafe import Markup
 from werkzeug.utils import secure_filename
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from ebay import api as ebay_api, comps, config, db, drafter, drafts, jobs, listings, orders, sales, trading, tracking
+from ebay import api as ebay_api, comps, config, db, drafter, drafts, images, jobs, listings, orders, sales, similar, trading, tracking
 
 BATCH_RE = re.compile(r"^[\w.-]+$")
 
@@ -762,7 +762,26 @@ def sync_ebay(conn, user):
         counts["tracking"] = tracking.check(conn, user)
         if counts["tracking"]["errors"]:
             counts["tracking_error"] = counts["tracking"]["errors"][0]
+    try:  # thumbnails for new items (a few lookups; anything left waits for the next sync)
+        images.fill(conn, user, actor="sync", limit=50, log=lambda *a: None)
+    except Exception:
+        pass  # a picture is never worth failing the order sync over
     return counts
+
+
+def thumb_response(conn, sku, batches_dir, db_path):
+    """An item's thumbnail: its draft's first photo made small, else eBay's picture (a redirect), else None.
+    Browsers keep it for a day, so a page of thumbnails is only fetched once."""
+    photo = images.local_photo(conn, sku, batches_dir)
+    if photo:
+        resp = send_file(images.local_thumb(photo, os.path.join(os.path.dirname(db_path), "thumbs")), mimetype="image/jpeg")
+    else:
+        row = conn.execute("SELECT image_url FROM items WHERE sku = ?", (sku,)).fetchone()
+        if not row or not row["image_url"]:
+            return None
+        resp = redirect(images.sized(row["image_url"], 140))
+    resp.headers["Cache-Control"] = "private, max-age=86400"
+    return resp
 
 
 def data_checks(conn, limit=100):
@@ -1130,6 +1149,18 @@ def _routes(app):
             for m in messages:
                 flash(m, "error" if m.startswith("Stopped") else "ok")
         return redirect(back)
+
+    @app.route("/items/<sku>/thumb")
+    @login_required
+    def thumb(sku):
+        return thumb_response(g.conn, sku, g.batches_dir, app.config["DB_PATH"]) or abort(404)
+
+    @app.route("/items/<sku>/similar")
+    @login_required
+    def similar_listings(sku):
+        """The popup's contents: listings like this item on eBay, by photo or by title."""
+        by = "image" if request.args.get("by") == "image" else "title"
+        return render_template("_similar.html", sku=sku, s=similar.find(g.conn, sku, by, g.batches_dir))
 
     @app.route("/photos/<batch>/<path:filename>")
     @login_required

@@ -155,6 +155,7 @@ once and keeps a token; changing someone's password or turning their account off
 | `cli.py export-drafts <batch> <file>` | Writes a batch's drafts, as stored now, to a JSON file. |
 | `cli.py import` | Loads new drafts from every batch and the old `inventory.csv`. Safe to re-run. |
 | `cli.py sync [DAYS]` | Pulls eBay orders (default: last 90 days; the API goes back further, so `sync 365` gets everything) and updates statuses: sold, shipped, cancelled. An item sold more than once follows its latest order. |
+| `cli.py pictures` | Looks up each item's main picture on eBay for the thumbnails (reads only; the order sync keeps it up to date after the first run). |
 | `cli.py picklist [DAYS]` | Sold, unshipped items grouped by tote. `DAYS` limits it to orders due within N days (0 = today). |
 | `cli.py items [STATUS]` | Lists items, optionally only one status (`PENDING`, `LISTED`, ...). |
 | `cli.py history <SKU>` | Shows an item's event log: what happened, when, and who did it. |

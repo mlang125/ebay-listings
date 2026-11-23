@@ -56,7 +56,8 @@ $0.10/item).
 
 The phone app API (`web/api.py`, documented in `docs/API.md`) covers everything the website does. The iOS app (`ios/`,
 SwiftUI) has a screen for all of it; a new website feature needs its API endpoint and app screen too. DEBUG builds
-take `-debugToken`, `-server`, `-tab`, `-debugShoot`, `-debugDraft <sku>` and `-debugOpen <tote|sku|sales|...|label:A5>`
+take `-debugToken`, `-server`, `-tab`, `-debugShoot`, `-debugDraft <sku>`, `-debugOpen <tote|sku|sales|...|label:A5>`
+and `-debugSimilar image|title` (opens the eBay sheet on the item that -debugOpen shows)
 for simulator checks. The website
 and the API share the logic for changes (`item_action`, `edit_changes`, `count_tote`, `ship`, `change_user`,
 `attention`, `data_checks` in `web/__init__.py`); put new logic there, not in a route, so they can't drift.
@@ -64,6 +65,13 @@ App batches (`batches.source = 'app'`, `ebay/capture.py`) hold items shot one by
 of the whiteboard. A batch can also have a tote note (`batches.note`, set in the app) that the drafter
 reads for every item in it; the item's own note wins. Create drafts (`ebay/jobs.py`) is the one thing that spends Claude money: it runs only when a
 lister or admin starts it, at most 300 items a job. Tests fake the drafter (`JOBS_INLINE` runs jobs inline).
+
+Thumbnails (`ebay/images.py`, macro `thumb` in `_macros.html`, `/items/<sku>/thumb`): a draft's first photo made small,
+else the listing's picture on eBay (`items.image_url`; NULL = not looked up, "" = eBay has none). `cli.py pictures` fills
+them all (reads only); each order sync fills up to 50 new ones. The camera and magnifier icons next to an item open
+"like this on eBay" (`ebay/similar.py`): live listings by photo or title, price + shipping, plus a link to eBay's sold
+listings for the same words (eBay's own image-search pages can't be linked to: their address only works in the browser
+that uploaded the photo).
 
 Order sync (`orders.sync`, the "Get new orders from eBay" button) only reads orders: a new sale lowers the
 item's `quantity` (units still listed) and at 0 the item becomes BOUGHT. eBay calls an order shipped as soon as a label

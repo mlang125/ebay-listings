@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Quick move{% endblock %}
+{% from "_macros.html" import thumb with context %}
 {% block body %}
 <h1>Quick move</h1>
 <p class="muted">Pick the tote you're filling, then enter each item's SKU (the number alone works). The tote stays filled in.</p>
@@ -18,7 +19,7 @@
 <h2>You moved into {{ tote }} (last 12 hours)</h2>
 <table>
   {% for r in recent %}
-  <tr><td class="nowrap small">{{ r.at[11:16] }}</td><td class="nowrap"><a href="{{ url_for('item', sku=r.sku) }}">{{ r.sku }}</a></td><td>{{ r.title }}</td></tr>
+  <tr><td class="nowrap small">{{ r.at[11:16] }}</td><td class="nowrap">{{ thumb(r.sku, search=False) }}<a href="{{ url_for('item', sku=r.sku) }}">{{ r.sku }}</a></td><td>{{ r.title }}</td></tr>
   {% endfor %}
 </table>
 {% endif %}

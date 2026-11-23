@@ -29,6 +29,11 @@ DETAILED = 3        # of those, how many get their item specifics read
 _token = {"value": None, "expires": 0.0}
 
 
+# Calculated shipping needs a buyer's location; without one eBay leaves most shipping costs out. A buyer in the
+# middle of the country (Kansas City) gives a fair average.
+BUYER_LOCATION = "contextualLocation=" + urllib.parse.quote("country=US,zip=64101")
+
+
 def app_token():
     """An application token for eBay's buying APIs, reused until shortly before it expires."""
     if _token["value"] and time.time() < _token["expires"] - 60:
@@ -44,7 +49,8 @@ def _browse(method, path, body=None):
         config.app()["api_base"] + "/buy/browse/v1" + path,
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": "Bearer " + app_token(), "Content-Type": "application/json",
-                 "Accept": "application/json", "X-EBAY-C-MARKETPLACE-ID": config.MARKETPLACE_ID},
+                 "Accept": "application/json", "X-EBAY-C-MARKETPLACE-ID": config.MARKETPLACE_ID,
+                 "X-EBAY-C-ENDUSERCTX": BUYER_LOCATION},
         method=method)
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -73,12 +79,27 @@ def _summary(s):
         "category": category.get("categoryName"),
         "url": s.get("itemWebUrl"),
         "image": (s.get("image") or {}).get("imageUrl"),
+        "listing_id": s.get("legacyItemId"),
+        "shipping": _shipping(s),
     }
 
 
-def by_image(photo):
+def _shipping(s):
+    """The cheapest shipping cost eBay shows for a listing, or None when it isn't given (calculated)."""
+    costs = [float(o["shippingCost"]["value"]) for o in s.get("shippingOptions") or []
+             if (o.get("shippingCost") or {}).get("value") is not None]
+    return min(costs) if costs else None
+
+
+def by_image(photo, limit=MATCHES):
     """Live eBay listings that look like `photo` (a path or open file), best first."""
-    found = _browse("POST", "/item_summary/search_by_image?limit=%d" % MATCHES, {"image": _jpeg_base64(photo)})
+    found = _browse("POST", "/item_summary/search_by_image?limit=%d" % limit, {"image": _jpeg_base64(photo)})
+    return [_summary(s) for s in found.get("itemSummaries", [])]
+
+
+def by_words(query, limit=MATCHES):
+    """Live eBay listings for a keyword search, best first."""
+    found = _browse("GET", "/item_summary/search?limit=%d&q=%s" % (limit, urllib.parse.quote(query)))
     return [_summary(s) for s in found.get("itemSummaries", [])]
 
 
