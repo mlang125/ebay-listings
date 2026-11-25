@@ -606,7 +606,7 @@ def home():
     today = datetime.date.today().isoformat()
     return jsonify({
         "attention": [{"key": k, "count": n, "what": what, "list": ep, "filters": args}
-                      for k, n, what, (ep, args) in attention(g.conn)],
+                      for k, n, what, (ep, args) in attention(g.conn, current_app.config["DB_PATH"])],
         "counts": {st: counts[st] for st in db.STATUSES if counts.get(st)},
         "to_ship": len(to_ship),
         "overdue": [r["sku"] for r in to_ship if r["ship_by"] and r["ship_by"] < today],

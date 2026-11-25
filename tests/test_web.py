@@ -9,6 +9,7 @@ today's data (batch1's drafts, MV-01074 relisted as MV-00852, an item waiting to
 update them when the data moves on.
 """
 
+import datetime
 import io
 import json
 import os
@@ -1359,6 +1360,36 @@ assert api_c.get("/api/v1/items/MV-99999/similar", headers=H).status_code == 404
 assert api_c.get("/api/v1/items/%s/thumb" % our_sku, headers=H).status_code == 302
 assert api_c.get("/api/v1/items/%s/thumb" % nopic, headers=H).status_code == 404
 assert api_c.get("/api/v1/items/%s" % our_sku, headers=H).get_json()["item"]["image_url"].endswith("s-l500.jpg")
+
+# --- server: backup status, secrets file, HTTPS cookies ---
+from web import backup_status  # noqa: E402
+assert backup_status(S + "/ebay.db") is None, "no backups on the Mac: nothing shown"
+assert "Backups:" not in check(c.get("/checks"))
+status_file = os.path.join(S, "backup_status.json")
+json.dump({"at": datetime.datetime.now().isoformat(timespec="seconds"), "result": "ok", "what": "backup"}, open(status_file, "w"))
+check(c.get("/checks"), has=["Backups:</strong>", "working"])
+json.dump({"at": "2026-01-01T00:00:00", "result": "ok", "what": "backup"}, open(status_file, "w"))
+check(c.get("/"), has=["No backup for"])
+assert "No backup for" in json.dumps(api_c.get("/api/v1/home", headers=H).get_json()), "the app sees it too"
+json.dump({"at": datetime.datetime.now().isoformat(timespec="seconds"), "result": "failed", "what": "upload"}, open(status_file, "w"))
+check(c.get("/checks"), has=["The last backup failed (upload)."])
+os.remove(status_file)
+from ebay import keychain  # noqa: E402
+keychain.SECRETS_FILE = os.path.join(S, "secrets.json")
+assert keychain.get("x") is None
+keychain.put("x", "one"); keychain.put("y", "two")
+assert keychain.get("x") == "one" and keychain.get("y") == "two"
+assert oct(os.stat(keychain.SECRETS_FILE).st_mode & 0o777) == "0o600", "only the app can read it"
+keychain.SECRETS_FILE = None
+from ebay import config as _config  # noqa: E402
+_config.BEHIND_PROXY = True
+pc = create_app(db_path=S + "/ebay.db", batches_dir=os.path.join(S, "batches")).test_client()
+proxied = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9"}
+ptok = csrf(check(pc.get("/login", headers=proxied)))
+r = pc.post("/login", data={"csrf": ptok, "name": "matt", "password": "testpass123"}, headers=proxied)
+assert "Secure" in r.headers.get("Set-Cookie", ""), r.headers.get("Set-Cookie")
+assert fresh().execute("select data from events where action = 'signed_in' order by id desc limit 1").fetchone()[0].find("203.0.113.9") >= 0, "the visitor's address, not the proxy's"
+_config.BEHIND_PROXY = False
 
 c.post("/logout", data={"csrf": tok}); assert c.get("/").status_code == 302
 print("all checks passed")

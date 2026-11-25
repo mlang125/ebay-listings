@@ -26,6 +26,14 @@ docs/ROADMAP.md has the plan.
 - Don't touch other repositories, especially valify-all and valify-data-pipeline.
 - No buyer names, emails or addresses are stored anywhere; keep it that way.
 
+## Server
+
+`deploy/` runs it on a DigitalOcean droplet reached only over Tailscale (`deploy/README.md` has the steps):
+gunicorn (one process, threads) behind `tailscale serve` for HTTPS, secrets in `/etc/ebay-listings/secrets.json`
+(`SECRETS_FILE` in .env; `ebay/keychain.py` reads it instead of the macOS Keychain), hourly encrypted restic
+backups to Backblaze B2 (`deploy/backup.sh`; status on the Checks page) and an hourly copy pulled to the Mac.
+`deploy/update.sh` sends the last commit and restarts. Once moved, the server's database is the real one.
+
 ## Working on it
 
 - Python 3.12 venv: `.venv/bin/python cli.py ...`. Web app: `.venv/bin/python cli.py serve`

@@ -12,6 +12,11 @@
 </div>
 <p class="muted">Records that look wrong. Open an item to fix it, or tick items and use the bar at the bottom
   (for example, set ended duplicates to <em>Ended</em>, or <em>Skipped</em> if they were never a separate item).</p>
+{% if backup %}
+<p class="card {{ 'warnbox' if backup.problem else '' }}"><strong>Backups:</strong>
+  {% if backup.problem %}{{ backup.problem }}{% else %}working{% endif %}
+  <span class="muted small">· last {{ backup.what }} {{ backup.result }} {{ backup.at.replace('T', ' ')[:16] }}</span></p>
+{% endif %}
 <datalist id="codes">{% for c in codes %}<option value="{{ c }}">{% endfor %}<option value="{{ suggestion }}">next free</option></datalist>
 {% if found %}
 <form method="post">

@@ -1,0 +1,8 @@
+[Unit]
+Description=Prove the eBay listings backup can be restored (monthly)
+
+[Service]
+Type=oneshot
+User=listings
+Group=listings
+ExecStart=/srv/ebay-listings/deploy/backup.sh check

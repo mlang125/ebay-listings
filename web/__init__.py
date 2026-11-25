@@ -20,6 +20,7 @@ from flask import Flask, abort, flash, g, redirect, render_template, request, se
 from markupsafe import Markup
 from werkzeug.utils import secure_filename
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from ebay import api as ebay_api, comps, config, db, drafter, drafts, images, jobs, listings, orders, sales, similar, trading, tracking
@@ -60,7 +61,12 @@ def create_app(db_path=None, batches_dir=None, inbox_dir=None):
         SECRET_KEY=_secret_key(os.path.dirname(db_path or config.DB_PATH)),
         PERMANENT_SESSION_LIFETIME=datetime.timedelta(days=30),
         SESSION_COOKIE_SAMESITE="Lax",
+        # On the server (BEHIND_PROXY=1 in .env) the site is only reached over HTTPS, through a proxy on the
+        # same machine: cookies are never sent over plain HTTP, and the visitor's address comes from the proxy.
+        SESSION_COOKIE_SECURE=config.BEHIND_PROXY,
     )
+    if config.BEHIND_PROXY:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     _routes(app)
     app.register_blueprint(api.blueprint)
     return app
@@ -497,9 +503,37 @@ ATTENTION = [
 ]
 
 
-def attention(conn):
+BACKUP_STALE_HOURS = 3  # backups run hourly (deploy/backup.sh); this long without a good one is a problem
+
+
+def backup_status(db_path=None):
+    """The last backup run on the server ({"at", "result", "what", "problem"}), or None where there are no
+    backups (the Mac). `problem` says what's wrong in plain words, or is None."""
+    path = os.path.join(os.path.dirname(db_path or config.DB_PATH), "backup_status.json")
+    try:
+        with open(path) as f:
+            status = json.load(f)
+    except (OSError, ValueError):
+        return None
+    status["problem"] = None
+    if status.get("result") != "ok":
+        status["problem"] = "The last backup failed (%s)." % status.get("what", "backup")
+    else:
+        try:
+            age = datetime.datetime.now() - datetime.datetime.fromisoformat(status["at"])
+            if age > datetime.timedelta(hours=BACKUP_STALE_HOURS):
+                status["problem"] = "No backup for %d hours." % (age.total_seconds() // 3600)
+        except (KeyError, ValueError):
+            status["problem"] = "The backup status can't be read."
+    return status
+
+
+def attention(conn, db_path=None):
     """Things someone should look at: [(key, count, what, (endpoint, filters))], zero counts left out."""
     found = []
+    backup = backup_status(db_path)
+    if backup and backup["problem"]:
+        found.append(("backup", 1, backup["problem"] + " (see Checks)", ("checks", {})))
     for key, what, sql, target in ATTENTION:
         n = conn.execute(sql.replace("{DAYS_LISTED}", DAYS_LISTED).replace("{LATEST_SUGGESTION}", db.LATEST_SUGGESTION)).fetchone()[0]
         found.append((key, n, what, target))
@@ -909,7 +943,7 @@ def _routes(app):
         return g.conn.execute("SELECT MAX(at) FROM events WHERE actor = 'sync'").fetchone()[0]
 
     def _attention(conn):
-        return [(n, what, url_for(endpoint, **args)) for _, n, what, (endpoint, args) in attention(conn)]
+        return [(n, what, url_for(endpoint, **args)) for _, n, what, (endpoint, args) in attention(conn, app.config["DB_PATH"])]
 
     @app.route("/checks")
     @login_required
@@ -918,6 +952,7 @@ def _routes(app):
         found = data_checks(g.conn)
         return render_template("checks.html", found=[f for f in found if f[2]], clean=[f[0] for f in found if not f[2]],
                                statuses=db.STATUSES, suggestion=db.suggest_tote(g.conn),
+                               backup=backup_status(app.config["DB_PATH"]),
                                last_check=g.conn.execute("SELECT MAX(at) FROM events WHERE entity = 'listings'"
                                                          " AND action = 'checked'").fetchone()[0],
                                codes=sorted(db.totes_in_use(g.conn) | set(db.PLACES)))

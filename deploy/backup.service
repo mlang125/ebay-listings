@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up the eBay listings database and photos (restic, encrypted, off-site)
+
+[Service]
+Type=oneshot
+User=listings
+Group=listings
+ExecStart=/srv/ebay-listings/deploy/backup.sh

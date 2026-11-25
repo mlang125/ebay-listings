@@ -2,7 +2,7 @@
 
 Account-specific values (app keys, policy IDs, ship-from address) come from .env,
 which git ignores; .env.example lists them. Secrets (the Cert ID and the OAuth
-refresh token) live in the macOS Keychain; see keychain.py.
+refresh token) live in the macOS Keychain, or on a server in SECRETS_FILE; see keychain.py.
 """
 
 import os
@@ -41,6 +41,8 @@ READ_ONLY = (_ENV_VALUES.get("EBAY_READ_ONLY") or "").lower() in ("1", "true", "
 # Address printed tote labels point to (e.g. http://my-mac.local:5050). Without it, labels use
 # whatever address the page was opened with, which breaks if the Mac's IP address changes.
 LABEL_URL = (_ENV_VALUES.get("LABEL_URL") or "").rstrip("/") or None
+# Set on the server, where the app sits behind an HTTPS proxy on the same machine (deploy/README.md).
+BEHIND_PROXY = (_ENV_VALUES.get("BEHIND_PROXY") or "").lower() in ("1", "true", "yes")
 
 
 ENV = "production"  # or "sandbox" for testing

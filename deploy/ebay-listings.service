@@ -1,0 +1,23 @@
+# The web app, run by systemd (installed by setup.sh). One worker process with threads: draft jobs and
+# search results live in memory. Only listens on this machine; Tailscale serves it over HTTPS.
+[Unit]
+Description=eBay listings web app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=listings
+Group=listings
+WorkingDirectory=/srv/ebay-listings
+ExecStart=/srv/ebay-listings/.venv/bin/gunicorn --workers 1 --threads 8 --timeout 300 --bind 127.0.0.1:5050 wsgi:app
+Restart=always
+RestartSec=3
+# The app can only write its own folder and its secrets file.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/ebay-listings /etc/ebay-listings
+
+[Install]
+WantedBy=multi-user.target
