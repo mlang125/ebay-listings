@@ -32,8 +32,16 @@ final class Session: ObservableObject {
 
     func signIn(server: String, name: String, password: String) async throws {
         var address = server.trimmingCharacters(in: .whitespaces)
-        if !address.contains("://") { address = "http://" + address }
-        if address.filter({ $0 == ":" }).count == 1 { address += ":5050" }  // the server's usual port
+        while address.hasSuffix("/") { address.removeLast() }
+        if !address.contains("://") {
+            // A bare name: a Mac at home (an IP address or a .local name) speaks plain http; anything else,
+            // such as listings.<tailnet>.ts.net, is the server, which only speaks https.
+            let host = String(address.split(separator: ":").first ?? "")
+            let home = host.hasSuffix(".local") || host.allSatisfy { $0.isNumber || $0 == "." }
+            address = (home ? "http://" : "https://") + address
+        }
+        // A Mac at home serves the app on port 5050; https addresses use the standard port, so none is added.
+        if let parts = URLComponents(string: address), parts.scheme == "http", parts.port == nil { address += ":5050" }
         guard let url = URL(string: address) else { throw APIError(status: 0, code: "bad_request", message: "That isn't a server address.") }
         API.shared.server = url
         API.shared.token = nil
@@ -70,7 +78,7 @@ struct SignInView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Server, e.g. 192.168.1.20", text: $server)
+                    TextField("Server, e.g. listings.your-tailnet.ts.net", text: $server)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 } footer: { Text("The address `cli.py serve --lan` prints on the Mac.") }
                 Section {
