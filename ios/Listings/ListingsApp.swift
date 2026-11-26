@@ -40,8 +40,13 @@ final class Session: ObservableObject {
             let home = host.hasSuffix(".local") || host.allSatisfy { $0.isNumber || $0 == "." }
             address = (home ? "http://" : "https://") + address
         }
-        // A Mac at home serves the app on port 5050; https addresses use the standard port, so none is added.
-        if let parts = URLComponents(string: address), parts.scheme == "http", parts.port == nil { address += ":5050" }
+        // A Mac at home serves the app on port 5050; https addresses use the standard port, so none is added,
+        // and a 5050 left over from an earlier attempt (older versions added it to every address) is dropped.
+        if var parts = URLComponents(string: address) {
+            if parts.scheme == "http", parts.port == nil { parts.port = 5050 }
+            if parts.scheme == "https", parts.port == 5050 { parts.port = nil }
+            address = parts.string ?? address
+        }
         guard let url = URL(string: address) else { throw APIError(status: 0, code: "bad_request", message: "That isn't a server address.") }
         API.shared.server = url
         API.shared.token = nil
