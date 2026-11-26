@@ -31,7 +31,7 @@
   <h2>{{ tote or 'Location unknown' }} <span class="muted">{{ rows|length }}</span></h2>
   <table class="pick">
     {% for r in rows %}
-    <tr class="{{ 'overdue' if r.ship_by and r.ship_by < today else '' }}">
+    <tr class="{{ 'overdue' if r.order_status == 'unshipped' and r.ship_by and r.ship_by < today else '' }}">
       <td class="box"><span class="onlyprint">☐</span><input type="checkbox" form="pickbulk" name="sku" value="{{ r.sku }}" class="noprint" aria-label="Tick {{ r.sku }}"></td>
       <td class="nowrap">{{ thumb(r.sku, search=False) }}<strong>{{ r.sku }}</strong>{% if r.missing_since %} <span class="tag needs-work">missing</span>{% endif %}</td>
       <td>{{ r.title }}</td>

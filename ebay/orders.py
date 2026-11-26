@@ -183,6 +183,13 @@ def sync_ended(conn, user=None):
     return [(r["sku"], r["title"]) for r in ended]
 
 
+def late(row, today=None):
+    """Whether a pick-list row is past its ship-by date. Once a label is bought (eBay: shipped) it isn't:
+    eBay counts the order as shipped on time from then on."""
+    today = (today or datetime.date.today()).isoformat()
+    return row["order_status"] == "unshipped" and bool(row["ship_by"]) and row["ship_by"] < today
+
+
 # The order's latest tracking number (with carrier) and what the carrier last said, for any query with orders `o`.
 SHIPMENT_COLUMNS = """
     (SELECT trim(coalesce(s.carrier, '') || ' ' || s.tracking_number) FROM shipments s WHERE s.order_id = o.order_id
@@ -192,15 +199,22 @@ SHIPMENT_COLUMNS = """
 
 def pick_list(conn, within_days=None, today=None):
     """Items sold and not yet dropped off, by tote; optionally only those due within N days (0 = today).
-    eBay calls an order shipped once its label is bought, so those stay here until packed and gone."""
+    eBay calls an order shipped once its label is bought, so those stay here until packed and gone: while
+    their label hasn't been scanned by the carrier (a shipments row; older shipped orders have none, so a
+    SKU that sells again doesn't bring its old order back)."""
     today = today or datetime.date.today()
     sql = """
-        SELECT i.sku, i.status, l.code AS tote, o.ship_by, o.order_id, i.title, i.missing_since, """ + SHIPMENT_COLUMNS + """
+        SELECT i.sku, i.status, l.code AS tote, o.ship_by, o.order_id, o.status AS order_status, i.title,
+               i.missing_since, """ + SHIPMENT_COLUMNS + """
         FROM items i
         JOIN order_lines ol ON ol.sku = i.sku
         JOIN orders o ON o.order_id = ol.order_id
         LEFT JOIN locations l ON l.id = i.location_id
-        WHERE o.status IN ('unshipped', 'shipped') AND i.status IN ('BOUGHT', 'LABEL_PRINTED', 'PACKAGED')
+        WHERE i.status IN ('BOUGHT', 'LABEL_PRINTED', 'PACKAGED')
+          AND (o.status = 'unshipped'
+               OR (o.status = 'shipped' AND i.status IN ('LABEL_PRINTED', 'PACKAGED')
+                   AND EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.order_id
+                               AND s.scanned_at IS NULL AND s.delivered_at IS NULL)))
     """
     params = []
     if within_days is not None:

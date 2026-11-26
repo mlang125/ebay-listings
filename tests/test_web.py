@@ -268,7 +268,7 @@ with fresh() as conn:
 # --- items, missing, relists ---
 to_ship = orders.pick_list(fresh())
 assert to_ship, "these checks need at least one sold, unshipped item"
-SHIP = to_ship[0]["sku"]
+SHIP, SHIP_STATUS = to_ship[0]["sku"], to_ship[0]["status"]
 check(c.get("/items?q=teapot"), has=["MV-00005"])
 check(c.get("/items?status=CANCELLED"), has=["MV-01385"])
 check(c.get("/items/MV-01074"), has=["Relisted as", "MV-00852"])
@@ -276,7 +276,7 @@ check(c.get("/items/MV-00852"), has=["Relist of", "MV-01074"])
 check(c.get("/items/MV-01385"), has=['name="relisted_as"'])
 check(c.post("/items/MV-01385", data={"csrf": tok, "relisted_as": "MV-99999", "status": "CANCELLED"}, follow_redirects=True), has=["Unknown SKU MV-99999"])
 check(c.get("/relists"), has=["Not relisted yet", "MV-01385"])
-check(c.post("/items/%s" % SHIP, data={"csrf": tok, "tote": "e3", "status": "BOUGHT", "note": ""}, follow_redirects=True), has=["Moved to E3"])
+check(c.post("/items/%s" % SHIP, data={"csrf": tok, "tote": "e3", "status": SHIP_STATUS, "note": ""}, follow_redirects=True), has=["Moved to E3"])
 check(c.post("/items/%s/missing" % SHIP, data={"csrf": tok, "missing": "1"}, follow_redirects=True), has=["missing since", "Found it"])
 check(c.get("/picklist"), has=[SHIP, "missing"])
 check(c.get("/items?status=MISSING"), has=[SHIP])
@@ -1360,6 +1360,32 @@ assert api_c.get("/api/v1/items/MV-99999/similar", headers=H).status_code == 404
 assert api_c.get("/api/v1/items/%s/thumb" % our_sku, headers=H).status_code == 302
 assert api_c.get("/api/v1/items/%s/thumb" % nopic, headers=H).status_code == 404
 assert api_c.get("/api/v1/items/%s" % our_sku, headers=H).get_json()["item"]["image_url"].endswith("s-l500.jpg")
+
+# --- pick list: a bought label is never late; an old shipped order doesn't come back when its SKU sells again ---
+with fresh() as k:
+    k.execute("delete from shipments")
+    k.execute("update items set status = 'SENT_TO_POST_OFFICE' where status in ('BOUGHT', 'LABEL_PRINTED', 'PACKAGED')")
+    resold, labelled = [r[0] for r in k.execute("select sku from items where status = 'LISTED' order by sku limit 2")]
+    for oid, sku, created, ship_by, status in [("OLD-1", resold, "2026-09-09T10:00:00", "2026-09-11", "shipped"),
+                                              ("NEW-1", resold, "2026-11-25T10:00:00", "2099-12-04", "unshipped"),
+                                              ("LBL-1", labelled, "2026-11-22T10:00:00", "2026-11-24", "shipped")]:
+        k.execute("insert into orders (order_id, channel, created_at, ship_by, status) values (?, 'ebay', ?, ?, ?)", (oid, created, ship_by, status))
+        k.execute("insert into order_lines (line_item_id, order_id, sku, price, quantity) values (?, ?, ?, 1, 1)", (oid + "-L", oid, sku))
+    k.execute("insert into shipments (order_id, tracking_number, carrier, label_at) values ('LBL-1', '9400100000000000000777', 'USPS', '2026-11-24T04:45:00')")
+    k.execute("update items set status = 'BOUGHT' where sku = ?", (resold,))
+    k.execute("update items set status = 'PACKAGED' where sku = ?", (labelled,))
+rows = orders.pick_list(fresh())
+assert sorted(r["order_id"] for r in rows) == ["LBL-1", "NEW-1"], [r["order_id"] for r in rows]
+assert not any(orders.late(r) for r in rows), "a bought label is on time, whatever the date"
+home = api_c.get("/api/v1/home", headers=H).get_json()
+assert labelled not in home["overdue"], home["overdue"]
+assert "OLD-1" not in check(c.get("/picklist"))
+with fresh() as k:
+    k.execute("update orders set ship_by = '2026-01-01' where order_id = 'NEW-1'")
+assert [r["order_id"] for r in orders.pick_list(fresh()) if orders.late(r)] == ["NEW-1"], "no label and past the date: late"
+with fresh() as k:
+    k.execute("update shipments set scanned_at = '2026-11-24T15:00:00' where order_id = 'LBL-1'")
+assert "LBL-1" not in [r["order_id"] for r in orders.pick_list(fresh())], "scanned by the carrier: gone"
 
 # --- server: backup status, secrets file, HTTPS cookies ---
 from web import backup_status  # noqa: E402

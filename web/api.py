@@ -500,7 +500,7 @@ def picklist():
     """Sold items waiting to ship, in tote order; `?days=0` for only those due today, 1 for tomorrow too."""
     days = request.args.get("days", "")
     rows = orders.pick_list(g.conn, int(days) if days.isdigit() else None)
-    return jsonify({"items": [dict(r) for r in rows], "total": len(rows), "last_sync": _last_sync()})
+    return jsonify({"items": [{**dict(r), "late": orders.late(r)} for r in rows], "total": len(rows), "last_sync": _last_sync()})
 
 
 @blueprint.route("/pack", methods=["POST"])
@@ -609,8 +609,8 @@ def home():
                       for k, n, what, (ep, args) in attention(g.conn, current_app.config["DB_PATH"])],
         "counts": {st: counts[st] for st in db.STATUSES if counts.get(st)},
         "to_ship": len(to_ship),
-        "overdue": [r["sku"] for r in to_ship if r["ship_by"] and r["ship_by"] < today],
-        "due_today": [r["sku"] for r in to_ship if r["ship_by"] == today],
+        "overdue": [r["sku"] for r in to_ship if orders.late(r)],
+        "due_today": [r["sku"] for r in to_ship if r["order_status"] == "unshipped" and r["ship_by"] == today],
         "today": [{"label": label, "count": n} for n, label in sales.today_counts(g.conn)],
         "last_sync": _last_sync(),
     })
