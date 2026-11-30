@@ -8,10 +8,33 @@ from . import auth, config
 
 
 class EbayError(Exception):
+    """An error reply from eBay. str() is eBay's own explanation in plain words (for people);
+    `body` keeps the raw reply for the server log."""
+
     def __init__(self, status, body):
-        super().__init__("eBay API error %s: %s" % (status, body))
+        super().__init__(readable(status, body))
         self.status = status
         self.body = body
+
+    @property
+    def about_item(self):
+        """True when eBay refused this one request (a bad condition, category, specific...), so the
+        next item may still go through. Sign-in trouble and eBay outages would fail every item."""
+        return isinstance(self.status, int) and 400 <= self.status < 500 and self.status not in (401, 403, 429)
+
+
+def readable(status, body):
+    """eBay's error messages out of its JSON reply ({"errors": [{"message", "longMessage"}]}), joined;
+    the raw body when it isn't that shape."""
+    try:
+        errors = json.loads(body).get("errors") or []
+        texts = [e.get("longMessage") or e.get("message") for e in errors if isinstance(e, dict)]
+        texts = list(dict.fromkeys(t.strip() for t in texts if t and t.strip()))
+    except (ValueError, TypeError, AttributeError):
+        texts = []
+    if texts:
+        return " ".join(t if t.endswith(".") else t + "." for t in texts)
+    return "eBay answered %s: %s" % (status, (body or "").strip()[:300] or "no details")
 
 
 class ReadOnly(EbayError):

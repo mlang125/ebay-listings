@@ -1,6 +1,7 @@
 """Publish reviewed drafts: photos -> inventory item -> offer -> live listing."""
 
 import os
+import sys
 
 from . import api, config, db, drafts, media
 
@@ -87,6 +88,7 @@ def _upsert_offer(item, policies):
 
 def _record(conn, drafts_, item, listing_id, offer_id, listed_at, user, actor):
     with conn:
+        item.pop("publish_error", None)
         item["published"] = dict(item.get("published", {}), **{config.ENV: {"listing_id": listing_id, "offer_id": offer_id, "listed_at": listed_at}})
         drafts.save(conn, item, actor, user)
         db.upsert_item(
@@ -105,12 +107,15 @@ def _record(conn, drafts_, item, listing_id, offer_id, listed_at, user, actor):
 
 
 def publish(conn, batch, skus=None, user=None, actor="cli", log=print):
-    """Publish a batch's drafts (all, or only `skus`). `user` is who's publishing; messages go to `log`."""
+    """Publish a batch's drafts (all, or only `skus`). `user` is who's publishing; messages go to `log`.
+    A draft eBay refuses is noted on it and skipped; anything that would fail every draft (sign-in, an
+    eBay outage, read-only mode) raises. Returns {sku: eBay's reason} for the refused ones."""
     drafts_ = drafts.load(conn, batch)
     if drafts_ is None:
         raise SystemExit("No drafts in batch %s. Load them with: cli.py import-drafts %s" % (batch, batch))
     policies = policy_ids()
     photos = drafts.photos_dir(batch)
+    refused = {}
 
     for item in drafts_["items"]:
         if skus and item["sku"] not in skus:
@@ -124,10 +129,29 @@ def publish(conn, batch, skus=None, user=None, actor="cli", log=print):
             continue
 
         log("%s: uploading %d photos" % (item["sku"], len(item["photos"])))
-        image_urls = [media.upload_image(os.path.join(photos, p)) for p in item["photos"]]
-
-        api.call("PUT", "/sell/inventory/v1/inventory_item/" + item["sku"], _inventory_item(item, image_urls))
-        offer_id = _upsert_offer(item, policies)
-        listing_id = api.call("POST", "/sell/inventory/v1/offer/%s/publish" % offer_id)["listingId"]
+        try:
+            image_urls = [media.upload_image(os.path.join(photos, p)) for p in item["photos"]]
+            api.call("PUT", "/sell/inventory/v1/inventory_item/" + item["sku"], _inventory_item(item, image_urls))
+            offer_id = _upsert_offer(item, policies)
+            listing_id = api.call("POST", "/sell/inventory/v1/offer/%s/publish" % offer_id)["listingId"]
+        except api.EbayError as e:
+            if e.body:  # the raw reply, for the server log
+                print("publish %s: eBay %s %s" % (item["sku"], e.status, e.body), file=sys.stderr)
+            if not e.about_item:
+                raise
+            log("%s not published: %s" % (item["sku"], e))
+            _record_failure(conn, item, str(e), user, actor)
+            refused[item["sku"]] = str(e)
+            continue
         log("%s: published as listing %s" % (item["sku"], listing_id))
         _record(conn, drafts_, item, listing_id, offer_id, db.now(), user, actor)
+    return refused
+
+
+def _record_failure(conn, item, message, user, actor):
+    """Keep eBay's refusal on the draft (`publish_error`), so it shows as needs work with the reason
+    until someone edits the draft or retries it on its own page."""
+    with conn:
+        item["publish_error"] = {"message": message, "at": db.now(), "user": user}
+        drafts.save(conn, item, actor, user)
+        db.log_event(conn, "item", item["sku"], "publish_failed", actor, user, data={"message": message})

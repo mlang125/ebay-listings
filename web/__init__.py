@@ -101,20 +101,25 @@ def _draft(batch_drafts, sku):
     abort(404)
 
 
-def draft_state(item):
+def draft_state(item, retry=False):
     if item.get("published", {}).get(config.ENV):
         return "published"
     if item.get("skip"):
         return "skipped"
-    if problems(item):
+    if problems(item, retry):
         return "needs work"
     return "ready"
 
 
-def problems(item):
+def problems(item, retry=False):
     """Reasons a draft can't be published yet. Open questions aren't among them: they're advice, which a
-    person answers or skips (eBay would refuse a listing for these, never for an open question)."""
+    person answers or skips (eBay would refuse a listing for these, never for an open question).
+    eBay's last refusal counts until the draft is edited, so a batch publish doesn't send it again
+    unchanged; `retry` (publishing this one draft from its own page) leaves it out and tries anyway."""
     found = []
+    refused = item.get("publish_error")
+    if refused and not retry:
+        found.append("eBay refused it: %s" % refused["message"])
     if item.get("captured") and not (item.get("drafted_by") or item.get("title")):
         found.insert(0, "Not drafted yet (shot in the app; Create drafts there)")
     if not item.get("title"):
@@ -1053,7 +1058,7 @@ def _routes(app):
                     return render_template("draft.html", **_draft_context(batch, batch_drafts, item))
                 flash("Saved.", "ok")
             if request.form.get("then") == "publish":
-                return _publish(batch, {sku}, back=url_for("draft", batch=batch, sku=sku))
+                return _publish(batch, {sku}, back=url_for("draft", batch=batch, sku=sku), retry=True)
             return redirect(request.url)
         return render_template("draft.html", **_draft_context(batch, batch_drafts, item))
 
@@ -1167,10 +1172,11 @@ def _routes(app):
             return redirect(url_for("batch", batch=batch))
         return _publish(batch, ready, back=url_for("batch", batch=batch))
 
-    def _publish(batch, skus, back):
+    def _publish(batch, skus, back, retry=False):
         require_role("admin", "lister")
         batch_drafts = _load_batch(batch)
-        blocked = {i["sku"]: problems(i) for i in batch_drafts["items"] if i["sku"] in skus and draft_state(i) != "ready"}
+        blocked = {i["sku"]: problems(i, retry) for i in batch_drafts["items"]
+                   if i["sku"] in skus and draft_state(i, retry) != "ready"}
         for sku, found in blocked.items():
             flash("%s not published: %s" % (sku, "; ".join(found) or draft_state(_draft(batch_drafts, sku))), "error")
         skus = skus - set(blocked)
@@ -1179,10 +1185,12 @@ def _routes(app):
             try:
                 listings.publish(g.conn, batch, skus, user=g.user["id"], actor="web", log=messages.append)
             except (ebay_api.EbayError, SystemExit) as e:
-                messages.append("Stopped: %s" % e)
-                flash("Publishing stopped with an error from eBay (details below).", "error")
+                messages.append("Publishing stopped: %s" % e)
             for m in messages:
-                flash(m, "error" if m.startswith("Stopped") else "ok")
+                if " not published: " in m or m.startswith("Publishing stopped"):
+                    flash(m, "error")
+                elif ": uploading " not in m:  # photo upload lines are progress, not news
+                    flash(m, "ok")
         return redirect(back)
 
     @app.route("/items/<sku>/thumb")

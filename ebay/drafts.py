@@ -15,6 +15,9 @@ import os
 
 from . import config, db
 
+# Saved changes that don't touch what eBay sees, so they leave eBay's last refusal (publish_error) in place.
+BOOKKEEPING = {"needs_check", "answers", "comps", "comps.sold"}
+
 
 class Conflict(Exception):
     """Someone else saved the draft after it was loaded."""
@@ -64,6 +67,8 @@ def save(conn, item, actor, user=None, changed=None, version=None):
     `changed` names the edited fields for the event log; leave it out for bookkeeping
     saves (like recording the published listing) that are logged elsewhere.
     """
+    if set(changed or ()) - BOOKKEEPING:
+        item.pop("publish_error", None)  # an edit to the listing: eBay's last refusal may no longer apply
     data = {k: v for k, v in item.items() if k not in ("sku", "_version")}
     sql = "UPDATE drafts SET data = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE sku = ?"
     params = [json.dumps(data), db.now(), user, item["sku"]]

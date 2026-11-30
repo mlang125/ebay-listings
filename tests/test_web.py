@@ -38,6 +38,7 @@ for _item in json.load(open(os.path.join(S, "batches", "batch1", "drafts.json"))
 conn.commit(); db.set_password(conn, "matt", "testpass123"); db.add_user(conn, "sam", "lister"); db.set_password(conn, "sam", "testpass456"); conn.close()
 
 calls = []
+REAL_PUBLISH = listings.publish  # tried for real (with eBay faked) near the end
 def fake_publish(conn, batch, skus, user=None, actor="cli", log=print):
     calls.append((skus, user, actor)); log("%s: published as listing 999 (fake)" % sorted(skus))
 listings.publish = fake_publish
@@ -193,6 +194,7 @@ d = drafts.get(fresh(), "MV-00005")[1]
 assert d["price"] == 14.5 and d["needs_check"] == [] and d["aspects"] == item["aspects"] and d["description"] == item["description"]
 assert fresh().execute("select price, status from items where sku='MV-00005'").fetchone()[0] == 14.5
 assert calls[-1] == ({"MV-00005"}, 1, "web"), calls
+READY_DRAFT = dict(drafts.get(fresh(), "MV-00005")[1])  # a ready draft, copied for the real-publish checks at the end
 check(c.post("/drafts/batch1/MV-00001", data={**form, "then": "save"}, follow_redirects=True), has=["Already published"])
 check(c.post("/drafts/batch1/publish", data={"csrf": tok}, follow_redirects=True), has=["published as listing 999"])
 check(c.post("/drafts/batch1/MV-00005/comps", data={"csrf": tok}, follow_redirects=True), has=["Price estimate updated"])
@@ -1222,10 +1224,14 @@ assert fresh().execute("select status from items where sku='MV-00005'").fetchone
 
 # --- home page: labelled or packed but not shipped for days ---
 stuck = waiting[0]
-assert "days ago and not shipped" not in c.get("/").get_data(as_text=True)
+def stuck_count():  # the real data may already have some (the Mac's copy goes stale), so count, don't assume none
+    from web import attention
+    return next((n for key, n, _, _ in attention(fresh()) if key == "stuck"), 0)
+before = stuck_count()
 with fresh() as conn:
     conn.execute("UPDATE events SET at = datetime('now', 'localtime', '-5 days') WHERE entity_id = ? AND action = 'status'"
                  " AND id = (SELECT MAX(id) FROM events WHERE entity_id = ? AND action = 'status')", (stuck, stuck))
+assert stuck_count() == before + 1, (before, stuck_count())
 check(c.get("/"), has=["labelled or packed 3+ days ago and not shipped yet"])
 
 check(c.get("/sales"), has=["Item sales", "By month", "By sale price", "Listed now"])
@@ -1416,6 +1422,88 @@ r = pc.post("/login", data={"csrf": ptok, "name": "matt", "password": "testpass1
 assert "Secure" in r.headers.get("Set-Cookie", ""), r.headers.get("Set-Cookie")
 assert fresh().execute("select data from events where action = 'signed_in' order by id desc limit 1").fetchone()[0].find("203.0.113.9") >= 0, "the visitor's address, not the proxy's"
 _config.BEHIND_PROXY = False
+
+# --- publishing for real (eBay faked): a draft eBay refuses shows why, needs work, and the rest still go ---
+from ebay import media  # noqa: E402
+listings.publish = REAL_PUBLISH
+_saved = (api.call, media.upload_image, listings.policy_ids)
+REFUSE = {"bad": None}
+sent = []
+def fake_ebay(method, path, body=None, headers=None):
+    sent.append((method, path))
+    if method == "GET" and "/offer?sku=" in path:
+        return {"offers": []}
+    if method == "POST" and path == "/sell/inventory/v1/offer":
+        return {"offerId": "off-" + body["sku"]}
+    if path.endswith("/publish"):
+        if REFUSE["bad"] and path.endswith("off-%s/publish" % REFUSE["bad"]):
+            raise api.EbayError(400, json.dumps({"errors": [{"errorId": 25021, "message": "Invalid condition",
+                "longMessage": "The condition you picked isn't available in this category"}]}))
+        if REFUSE.get("down"):
+            raise api.EbayError(503, "<html>Service Unavailable</html>")
+        return {"listingId": "L-" + path.split("off-")[1].split("/")[0]}
+    return None
+api.call, media.upload_image, listings.policy_ids = fake_ebay, lambda path: "https://i.ebayimg.com/x.jpg", lambda: {}
+e = api.EbayError(400, '{"errors": [{"message": "A", "longMessage": "Long A."}, {"message": "B"}]}')
+assert str(e) == "Long A. B." and e.about_item and e.body.startswith("{"), str(e)
+assert str(api.EbayError(500, "oops")) == "eBay answered 500: oops" and not api.EbayError(500, "oops").about_item
+assert not api.EbayError(401, "{}").about_item, "sign-in trouble would fail every item"
+pb = "pubtest"
+with fresh() as conn:
+    base = READY_DRAFT
+    pskus = ["PT-00001", "PT-00002", "PT-00003"]
+    d = {"batch": pb, "tote": "Q7", "items": []}
+    for sku in pskus:
+        it = {k: v for k, v in base.items() if k not in ("sku", "_version", "published", "publish_error", "skip")}
+        it.update(sku=sku, title="Publish test " + sku, needs_check=[])
+        d["items"].append(it)
+    path = os.path.join(S, "pubtest.json"); json.dump(d, open(path, "w"))
+drafts_conn = fresh(); drafts.import_json(drafts_conn, path, "test"); drafts_conn.commit(); drafts_conn.close()
+bad, good1, good2 = pskus
+assert all(drafts_state(drafts.get(fresh(), s)[1]) == "ready" for s in pskus), [drafts.get(fresh(), s)[1] for s in pskus]
+REFUSE["bad"] = bad
+body = check(c.post("/drafts/%s/publish" % pb, data={"csrf": tok}, follow_redirects=True),
+             has=[bad + " not published: The condition you picked isn&#39;t available in this category.",
+                  good1 + ": published as listing L-" + good1, good2 + ": published as listing L-" + good2])
+assert "errorId" not in body and "{&#34;errors" not in body and "uploading" not in body, "eBay's reason, not its JSON"
+d = drafts.get(fresh(), bad)[1]
+assert d["publish_error"]["message"].startswith("The condition you picked") and drafts_state(d) == "needs work"
+assert fresh().execute("select 1 from events where entity_id = ? and action = 'publish_failed' and user_id = 1", (bad,)).fetchone()
+check(c.get("/drafts/" + pb), has=["needs work", "eBay refused it: The condition you picked"])
+check(c.get("/drafts/%s/%s" % (pb, bad)), has=["eBay refused it: The condition you picked"])
+assert drafts.get(fresh(), good1)[1]["published"], "the others still went"
+# the batch's Publish button leaves it out until it's changed
+sent.clear()
+check(c.post("/drafts/%s/publish" % pb, data={"csrf": tok}, follow_redirects=True), has=["Nothing is ready to publish."])
+assert not sent
+# the app sees the same, and gets eBay's reason in `refused`
+r = api_c.get("/api/v1/drafts/" + bad, headers=H).get_json()
+assert r["state"] == "needs work" and any("eBay refused it" in p for p in r["problems"]), r["problems"]
+r = api_c.post("/api/v1/drafts/publish", headers=H, json={"skus": [bad]}).get_json()
+assert bad in r["not_ready"] and not sent, r
+r = api_c.post("/api/v1/drafts/publish", headers=H, json={"skus": [bad], "retry": True})
+assert r.status_code == 200 and r.get_json()["refused"][bad].startswith("The condition you picked"), r.get_json()
+assert not any("uploading" in m for m in r.get_json()["messages"])
+# editing the draft clears it; then it publishes
+v = drafts.get(fresh(), bad)[1]["_version"]
+r = api_c.patch("/api/v1/drafts/" + bad, headers=H, json={"version": v, "condition": "LIKE_NEW" if d["condition"] != "LIKE_NEW" else "NEW_OTHER"})
+assert r.status_code == 200 and r.get_json()["state"] == "ready", r.get_json()
+REFUSE["bad"] = None
+check(c.post("/drafts/%s/publish" % pb, data={"csrf": tok}, follow_redirects=True), has=[bad + ": published as listing L-" + bad])
+d = drafts.get(fresh(), bad)[1]
+assert "publish_error" not in d and d["published"]
+# trouble that would fail every draft stops the run and is said plainly, without marking any draft
+d4 = {"batch": pb + "b", "tote": "Q7", "items": [dict({k: v for k, v in drafts.get(fresh(), good1)[1].items()
+      if k not in ("_version", "published")}, sku="PT-00004")]}
+json.dump(d4, open(path, "w")); drafts_conn = fresh(); drafts.import_json(drafts_conn, path, "test"); drafts_conn.commit(); drafts_conn.close()
+REFUSE["down"] = True
+check(c.post("/drafts/%s/publish" % (pb + "b"), data={"csrf": tok}, follow_redirects=True),
+      has=["Publishing stopped: eBay answered 503: &lt;html&gt;Service Unavailable"])
+assert "publish_error" not in drafts.get(fresh(), "PT-00004")[1] and drafts_state(drafts.get(fresh(), "PT-00004")[1]) == "ready"
+r = api_c.post("/api/v1/drafts/publish", headers=H, json={"skus": ["PT-00004"]})
+assert r.status_code == 502 and r.get_json()["error"]["code"] == "ebay_error", r.get_json()
+api.call, media.upload_image, listings.policy_ids = _saved
+listings.publish = fake_publish
 
 c.post("/logout", data={"csrf": tok}); assert c.get("/").status_code == 302
 print("all checks passed")

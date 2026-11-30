@@ -1117,8 +1117,11 @@ def draft_skip(sku):
 @blueprint.route("/drafts/publish", methods=["POST"])
 @token_required
 def drafts_publish():
-    """{"skus": [...]}: list ready drafts on eBay. Listers and admins only. While eBay read-only mode is
-    on (it is), eBay refuses and the reply says so; drafts that aren't ready are left out with the reasons."""
+    """{"skus": [...], "retry": false}: list ready drafts on eBay. Listers and admins only. Drafts that aren't
+    ready are left out with the reasons (`not_ready`); drafts eBay refuses are noted on the draft and listed in
+    `refused` with eBay's reason, and the rest still go. Trouble that would fail them all (read-only mode,
+    sign-in, an eBay outage) stops the run: 502 with the error. `retry` (one draft, from its own screen)
+    sends a draft again despite eBay's last refusal."""
     if g.user["role"] not in ("admin", "lister"):
         return error(403, "Only admins and listers can publish.")
     try:
@@ -1127,23 +1130,25 @@ def drafts_publish():
         skus = []
     if not skus:
         return error(400, "Send the SKUs to publish.")
+    retry = _body().get("retry") is True  # one draft from its own screen: try again despite eBay's last refusal
     by_batch, blocked = {}, {}
     for sku in skus:
         batch, item = drafts.get(g.conn, sku)
         if item is None:
             blocked[sku] = ["No draft"]
-        elif draft_state(item) != "ready":
-            blocked[sku] = problems(item) or [draft_state(item)]
+        elif draft_state(item, retry) != "ready":
+            blocked[sku] = problems(item, retry) or [draft_state(item, retry)]
         else:
             by_batch.setdefault(batch, set()).add(sku)
-    messages, failed = [], None
+    messages, refused, failed = [], {}, None
     for batch, batch_skus in by_batch.items():
         try:
-            listings.publish(g.conn, batch, batch_skus, user=g.user["id"], actor="api", log=messages.append)
+            refused.update(listings.publish(g.conn, batch, batch_skus, user=g.user["id"], actor="api", log=messages.append) or {})
         except (ebay_api.EbayError, SystemExit) as e:
             failed = e
             break
-    reply = {"messages": messages, "not_ready": blocked}
+    messages = [m for m in messages if ": uploading " not in m]  # progress lines, not news
+    reply = {"messages": messages, "not_ready": blocked, "refused": refused}
     if failed is not None:
         code = "read_only" if isinstance(failed, ebay_api.ReadOnly) else "ebay_error"
         return jsonify({**reply, "error": {"code": code, "message": "Not published: %s" % failed}}), 502

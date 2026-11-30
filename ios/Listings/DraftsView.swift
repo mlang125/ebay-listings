@@ -69,7 +69,15 @@ struct DraftReply: Codable {
     let conditions: [ConditionChoice]?
     let summary: String?
 }
-struct PublishReply: Codable { let messages: [String]; let notReady: [String: [String]] }
+/// `refused`: drafts eBay turned down, with eBay's reason (each also says so among its problems until edited).
+struct PublishReply: Codable {
+    let messages: [String]
+    let notReady: [String: [String]]
+    let refused: [String: String]?
+    /// Lines worth showing in red: drafts left out or refused.
+    var failures: [String] { messages.filter { $0.contains(" not published: ") } + notReady.map { "\($0.key) not published: \($0.value.joined(separator: "; "))" } }
+    var successes: [String] { messages.filter { !$0.contains(" not published: ") } }
+}
 
 let titleMax = 80
 
@@ -216,7 +224,9 @@ struct DraftBatchView: View {
     var body: some View {
         List {
             ProblemRow(text: problem)
-            ForEach(messages, id: \.self) { Text($0).font(.callout) }
+            ForEach(messages, id: \.self) { m in
+                Text(m).font(.callout).foregroundStyle(m.contains(" not published: ") ? .red : .primary)
+            }
             ForEach(rows) { r in
                 draftRow(r)
                     .swipeToDelete("Delete \(r.sku)?", "The item, its draft and its photos are deleted. This can't be undone.") {
@@ -282,11 +292,12 @@ struct DraftBatchView: View {
     func publish() async {
         busy = true
         defer { busy = false }
-        problem = await session.run {
+        let failed = await session.run {
             let r: PublishReply = try await API.shared.send("POST", "/drafts/publish", ["skus": ready.map(\.sku)])
-            messages = r.messages + r.notReady.map { "\($0.key) not published: \($0.value.joined(separator: "; "))" }
+            messages = r.failures + r.successes
         }
         await load()
+        if let failed { problem = failed }  // load() clears problems; this one has to stay on screen
     }
 }
 
@@ -613,11 +624,15 @@ struct DraftEditor: View {
         guard await save() else { return }
         busy = true
         defer { busy = false }
-        problem = await session.run {
-            let r: PublishReply = try await API.shared.send("POST", "/drafts/publish", ["skus": [sku]])
-            done = (r.messages + r.notReady.map { "Not published: \($0.value.joined(separator: "; "))" }).joined(separator: "\n")
+        var refused: String?
+        let failed = await session.run {
+            // retry: from its own screen a draft is sent even if eBay refused it last time
+            let r: PublishReply = try await API.shared.send("POST", "/drafts/publish", ["skus": [sku], "retry": true])
+            done = r.successes.isEmpty ? nil : r.successes.joined(separator: "\n")
+            refused = r.failures.isEmpty ? nil : r.failures.joined(separator: "\n")
         }
         await load()
+        if let reason = failed ?? refused { problem = reason; done = nil }  // load() clears problems; keep this one
     }
 
     func applyAnswers() async {
