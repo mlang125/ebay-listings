@@ -182,6 +182,24 @@ def _parse_aspects(text):
     return aspects
 
 
+QUANTITY_MAX = 999
+
+
+def draft_quantity(value):
+    """How many identical units to list, from a form or JSON value: a whole number from 1 to QUANTITY_MAX.
+    Blank means 1. Raises ValueError in plain English."""
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return 1
+    try:
+        n = int(text)
+    except ValueError:
+        raise ValueError("Quantity must be a whole number (how many identical ones you have).")
+    if not 1 <= n <= QUANTITY_MAX:
+        raise ValueError("Quantity must be from 1 to %d." % QUANTITY_MAX)
+    return n
+
+
 def _float(value):
     try:
         return float(value)
@@ -303,7 +321,9 @@ def ship(conn, skus, step, actor, user, box=None):
 
 
 def _apply_form(item, form):
-    """Copy the editor's fields into the draft. Returns the names of fields that changed."""
+    """Copy the editor's fields into the draft. Returns the names of fields that changed. Raises ValueError
+    for a bad quantity before changing anything."""
+    quantity = draft_quantity(form["quantity"]) if "quantity" in form else None
     new = {
         "title": form["title"].strip(),
         "price": _float(form["price"]),
@@ -319,6 +339,8 @@ def _apply_form(item, form):
             for k in ("weight_oz", "length_in", "width_in", "height_in")
         },
     }
+    if quantity is not None and quantity != (item.get("quantity") or 1):
+        new["quantity"] = quantity  # a draft without one counts as 1, so saving 1 isn't a change
     changed = []
     for key, value in new.items():
         if key == "comp_query" and not value:
@@ -1039,7 +1061,11 @@ def _routes(app):
                 flash("Already published; change it on eBay instead.", "error")
                 return redirect(request.url)
             loaded_version = request.form.get("version", type=int)
-            changed = _apply_form(item, request.form)
+            try:
+                changed = _apply_form(item, request.form)
+            except ValueError as e:
+                flash(str(e), "error")
+                return render_template("draft.html", **_draft_context(batch, batch_drafts, item))
             if item["price"] is None:
                 flash("Price must be a number.", "error")
                 return render_template("draft.html", **_draft_context(batch, batch_drafts, item))
@@ -1073,6 +1099,7 @@ def _routes(app):
             drafts=batch_drafts,
             item=item,
             state=draft_state(item),
+            quantity_max=QUANTITY_MAX,
             problems=problems(item),
             published=item.get("published", {}).get(config.ENV),
             conditions=conditions,

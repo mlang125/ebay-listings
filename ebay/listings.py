@@ -23,10 +23,15 @@ def policy_ids():
     return ids
 
 
+def quantity(item):
+    """How many identical units the listing offers (each bought separately); 1 unless the draft says more."""
+    return item.get("quantity") or 1
+
+
 def _inventory_item(item, image_urls):
     pkg = item["package"]
     return {
-        "availability": {"shipToLocationAvailability": {"quantity": 1}},
+        "availability": {"shipToLocationAvailability": {"quantity": quantity(item)}},
         "condition": item["condition"],
         "conditionDescription": item.get("condition_description", ""),
         "product": {
@@ -57,7 +62,7 @@ def _offer(item, policies):
         "sku": item["sku"],
         "marketplaceId": _marketplace(item),
         "format": "FIXED_PRICE",
-        "availableQuantity": 1,
+        "availableQuantity": quantity(item),
         "categoryId": item["category_id"],
         "listingDescription": item["description"].replace("\n", "<br>"),
         "listingPolicies": policies,
@@ -100,6 +105,7 @@ def _record(conn, drafts_, item, listing_id, offer_id, listed_at, user, actor):
             title=item["title"],
             condition=item["condition"],
             price=item["price"],
+            quantity=quantity(item),
             batch_id=db.batch_id(conn, drafts_["batch"], drafts_["tote"], drafts_.get("source_zip")),
             location_id=db.location_id(conn, drafts_["tote"]),
         )

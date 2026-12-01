@@ -20,6 +20,7 @@ struct DraftRow: Codable, Identifiable, Hashable {
     let sku: String
     let title: String?
     let price: Double?
+    let quantity: Int?
     let state: String
     let problems: [String]
     let photo: String?
@@ -56,6 +57,7 @@ struct DraftData: Codable, Hashable {
     let estimatedAspects: [String]?
     let ebayMatches: [EbayMatch]?
     let priceNote: String?
+    let quantity: Int?  // identical units to list; missing means 1
 }
 struct ConditionChoice: Codable, Hashable { let value: String; let label: String }
 struct DraftReply: Codable {
@@ -266,6 +268,7 @@ struct DraftBatchView: View {
                         Text(r.state).font(.caption).foregroundStyle(stateColor(r.state))
                         Spacer()
                         if let p = r.price { Text(money(p)).font(.caption) }
+                        if let q = r.quantity, q > 1 { Text("×\(q)").font(.caption).foregroundStyle(.secondary) }
                     }
                     Text(r.title ?? "(not drafted yet)").lineLimit(2)
                     if r.state == "needs work", let first = r.problems.first {
@@ -311,6 +314,7 @@ struct DraftEditor: View {
     @State private var loaded: DraftReply?
     @State private var title = ""
     @State private var price = ""
+    @State private var quantity = "1"
     @State private var condition = ""
     @State private var conditionNotes = ""
     @State private var description = ""
@@ -349,6 +353,9 @@ struct DraftEditor: View {
                     }
                     if let cut = d.draft.titleTrimmedFrom { Text("Cut to \(titleMax) characters from: \(cut)").font(.caption).foregroundStyle(.secondary) }
                     TextField("Price", text: $price).keyboardType(.decimalPad)
+                    LabeledContent("Quantity") {
+                        TextField("1", text: $quantity).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                    }
                     Picker("Condition", selection: $condition) {
                         ForEach(conditionChoices(d), id: \.value) { Text($0.label).tag($0.value) }
                     }
@@ -541,6 +548,7 @@ struct DraftEditor: View {
         loaded = d
         title = d.draft.title ?? ""
         price = d.draft.price.map { String(format: "%.2f", $0) } ?? ""
+        quantity = String(d.draft.quantity ?? 1)
         condition = d.draft.condition ?? ""
         conditionNotes = d.draft.conditionDescription ?? ""
         description = d.draft.description ?? ""
@@ -570,6 +578,8 @@ struct DraftEditor: View {
         if title.trimmingCharacters(in: .whitespaces) != (d.title ?? "") { c["title"] = title.trimmingCharacters(in: .whitespaces) }
         let p = Double(price.replacingOccurrences(of: "$", with: "").trimmingCharacters(in: .whitespaces))
         if p != d.price { c["price"] = p.map { $0 as Any } ?? price }
+        let q = quantity.trimmingCharacters(in: .whitespaces)
+        if q != String(d.quantity ?? 1) { c["quantity"] = Int(q).map { $0 as Any } ?? q }  // the server explains a bad one
         if condition != (d.condition ?? "") { c["condition"] = condition }
         if conditionNotes != (d.conditionDescription ?? "") { c["condition_description"] = conditionNotes }
         if description != (d.description ?? "") { c["description"] = description }

@@ -20,7 +20,7 @@ from ebay import api as ebay_api, capture, comps, config, db, drafts, jobs, list
 
 from . import (CONDITIONS, ITEMS_SQL, ITEM_SORTS, LOCKOUT_MINUTES, MAX_FAILED_SIGN_INS, TITLE_MAX, TOTE_SORTS,
                USERS_SQL, _float, _item_filters, _parse_json, _password_mark, _sku, activity_rows, attention,
-               change_user, count_tote, data_checks, draft_state, edit_changes, item_action, order_by, problems,
+               change_user, count_tote, data_checks, draft_quantity, draft_state, edit_changes, item_action, order_by, problems,
                scrap_plan, scrap_tote, ship, sign_in_failures, sync_ebay, thumb_response, answer_questions,
                draft_batches, label_sheets, sticker_sheets, relist_candidates, scrap_batch, scrap_item,
                skip_questions)
@@ -961,6 +961,10 @@ def apply_draft(item, body):
                 new["package"][k] = value
     if "skip" in body:
         new["skip"] = str(body["skip"] or "").strip() or None
+    if "quantity" in body:
+        quantity = draft_quantity(body["quantity"])
+        if quantity != (item.get("quantity") or 1):  # a draft without one counts as 1
+            new["quantity"] = quantity
     changed = []
     for key, value in new.items():
         if value in (None, "") and key in ("skip", "comp_query"):
@@ -996,7 +1000,8 @@ def drafts_batch(name):
     if loaded is None:
         return error(404, "No drafts in batch %s." % name)
     return jsonify({"name": name, "tote": loaded["tote"], "items": [
-        {"sku": i["sku"], "title": i.get("title"), "price": i.get("price"), "state": draft_state(i),
+        {"sku": i["sku"], "title": i.get("title"), "price": i.get("price"), "quantity": i.get("quantity") or 1,
+         "state": draft_state(i),
          "problems": problems(i),
          "photo": url_for("api.photo", batch=name, filename=i["photos"][0]) if i.get("photos") else None}
         for i in loaded["items"]]})

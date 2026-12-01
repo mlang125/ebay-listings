@@ -30,7 +30,7 @@
       {% if r.state == 'needs work' %}<span class="problems">{{ r.problems|join(' · ') }}</span>{% endif %}
       {% if r.state == 'skipped' %}<span class="muted">{{ r.item.skip }}</span>{% endif %}
     </span>
-    <span class="price">{{ money(r.item.price) }}</span>
+    <span class="price">{{ money(r.item.price) }}{% if (r.item.quantity or 1) > 1 %} <span class="muted">×{{ r.item.quantity }}</span>{% endif %}</span>
   </a>
   {% endfor %}
 </div>

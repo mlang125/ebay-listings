@@ -130,6 +130,9 @@ not the whole title.
 based on what this sells for used on eBay. A person checks it against real sales.
 - price_note: one short sentence on what the price is based on (e.g. "6 close matches asking \
 $25-50; priced to sell").
+- quantity: how many identical units are for sale as separate purchases, only when the note \
+says so (e.g. "x3", "qty 3", "3 of these", "have 4"); otherwise 1. A lot, set or bundle sold \
+together is 1 (say "Lot of 3" in the title instead). Describe and price one unit.
 - package: shipping weight in ounces (item plus packing) and box size in inches. Estimate \
 from the item's apparent size; close is good enough. The person edits these themselves: never \
 ask about weight, box size or packing.
@@ -168,6 +171,7 @@ SCHEMA = {
         "comp_query": {"type": "string"},
         "price_guess": {"type": "number"},
         "price_note": {"type": "string"},
+        "quantity": {"type": "integer"},
         "package": {
             "type": "object",
             "properties": {k: {"type": "number"} for k in ("weight_oz", "length_in", "width_in", "height_in")},
@@ -184,7 +188,7 @@ SCHEMA = {
         "needs_check": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["whiteboard_notes", "title", "condition", "condition_description", "description", "aspects",
-                 "category_query", "category_guess", "comp_query", "price_guess", "price_note", "package", "item_size",
+                 "category_query", "category_guess", "comp_query", "price_guess", "price_note", "quantity", "package", "item_size",
                  "policy_flag", "needs_check"],
     "additionalProperties": False,
 }
@@ -414,6 +418,8 @@ def draft(claude, model, divider, photos, tote=None, effort="medium", note=None,
         "needs_check": clean_questions(out["needs_check"]),
         "category_guess": out["category_guess"],
     }
+    if isinstance(out.get("quantity"), int) and 1 < out["quantity"] <= 999:
+        item["quantity"] = out["quantity"]
     if tote_note:
         item["tote_note"] = tote_note
     if out["policy_flag"].strip():

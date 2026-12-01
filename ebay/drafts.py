@@ -81,8 +81,8 @@ def save(conn, item, actor, user=None, changed=None, version=None):
     status = conn.execute("SELECT status FROM items WHERE sku = ?", (item["sku"],)).fetchone()["status"]
     if status in ("PENDING", "SKIPPED"):
         conn.execute(
-            "UPDATE items SET title = ?, condition = ?, price = ?, updated_at = ? WHERE sku = ?",
-            (item.get("title"), item.get("condition"), item.get("price"), db.now(), item["sku"]),
+            "UPDATE items SET title = ?, condition = ?, price = ?, quantity = ?, updated_at = ? WHERE sku = ?",
+            (item.get("title"), item.get("condition"), item.get("price"), item.get("quantity") or 1, db.now(), item["sku"]),
         )
         db.set_status(conn, item["sku"], "SKIPPED" if item.get("skip") else "PENDING", actor, user)
     if changed:

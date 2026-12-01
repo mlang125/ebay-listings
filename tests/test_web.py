@@ -1429,8 +1429,11 @@ listings.publish = REAL_PUBLISH
 _saved = (api.call, media.upload_image, listings.policy_ids)
 REFUSE = {"bad": None}
 sent = []
+sent_bodies = {}
 def fake_ebay(method, path, body=None, headers=None):
     sent.append((method, path))
+    if body is not None:
+        sent_bodies[(method, path)] = body
     if method == "GET" and "/offer?sku=" in path:
         return {"offers": []}
     if method == "POST" and path == "/sell/inventory/v1/offer":
@@ -1502,6 +1505,46 @@ check(c.post("/drafts/%s/publish" % (pb + "b"), data={"csrf": tok}, follow_redir
 assert "publish_error" not in drafts.get(fresh(), "PT-00004")[1] and drafts_state(drafts.get(fresh(), "PT-00004")[1]) == "ready"
 r = api_c.post("/api/v1/drafts/publish", headers=H, json={"skus": ["PT-00004"]})
 assert r.status_code == 502 and r.get_json()["error"]["code"] == "ebay_error", r.get_json()
+REFUSE["down"] = False
+
+# --- quantity: several identical units on one listing ---
+d5 = {"batch": pb + "q", "tote": "Q7", "items": [dict({k: v for k, v in READY_DRAFT.items()
+      if k not in ("_version", "published", "publish_error", "skip", "quantity")}, sku="PT-00005", needs_check=[])]}
+json.dump(d5, open(path, "w")); drafts_conn = fresh(); drafts.import_json(drafts_conn, path, "test"); drafts_conn.commit(); drafts_conn.close()
+qform = lambda **kw: dict({"csrf": tok, "version": str(drafts.get(fresh(), "PT-00005")[1]["_version"]), "title": "Qty test",
+                           "price": "12.00", "condition": d5["items"][0]["condition"], "condition_description": "",
+                           "category_id": d5["items"][0]["category_id"], "description": "One of several.",
+                           "aspects": "\n".join("%s: %s" % (k, " | ".join(v)) for k, v in d5["items"][0]["aspects"].items()),
+                           "needs_check": "", "comp_query": "", "weight_oz": "8", "length_in": "6", "width_in": "4",
+                           "height_in": "2", "then": "save"}, **kw)
+check(c.get("/drafts/%sq/PT-00005" % pb), has=['name="quantity"', 'value="1"'])
+check(c.post("/drafts/%sq/PT-00005" % pb, data=qform(quantity="abc"), follow_redirects=True), has=["Quantity must be a whole number"])
+check(c.post("/drafts/%sq/PT-00005" % pb, data=qform(quantity="0"), follow_redirects=True), has=["Quantity must be from 1 to 999"])
+assert "quantity" not in drafts.get(fresh(), "PT-00005")[1], "a bad quantity saves nothing"
+check(c.post("/drafts/%sq/PT-00005" % pb, data=qform(quantity="3"), follow_redirects=True), has=["Saved.", 'value="3"'])
+assert drafts.get(fresh(), "PT-00005")[1]["quantity"] == 3
+assert fresh().execute("select quantity from items where sku = 'PT-00005'").fetchone()[0] == 3, "mirrored onto the item"
+check(c.get("/drafts/" + pb + "q"), has=["×3"])
+r = api_c.get("/api/v1/drafts/batches/" + pb + "q", headers=H).get_json()
+assert r["items"][0]["quantity"] == 3, r
+v = drafts.get(fresh(), "PT-00005")[1]["_version"]
+r = api_c.patch("/api/v1/drafts/PT-00005", headers=H, json={"version": v, "quantity": 0})
+assert r.status_code == 400 and "1 to 999" in r.get_json()["error"]["message"], r.get_json()
+r = api_c.patch("/api/v1/drafts/PT-00005", headers=H, json={"version": v, "quantity": 4})
+assert r.status_code == 200 and r.get_json()["draft"]["quantity"] == 4, r.get_json()
+v = r.get_json()["version"]
+r = api_c.patch("/api/v1/drafts/PT-00005", headers=H, json={"version": v, "quantity": 4, "title": "Qty test again"})
+assert r.get_json()["version"] == v + 1  # same quantity isn't logged as a change
+last = fresh().execute("select data from events where entity_id = 'PT-00005' and action = 'edited' order by id desc limit 1").fetchone()[0]
+assert "quantity" not in last and "title" in last, last
+sent_bodies.clear()
+check(c.post("/drafts/%sq/publish" % pb, data={"csrf": tok}, follow_redirects=True), has=["PT-00005: published as listing L-PT-00005"])
+inv = sent_bodies[("PUT", "/sell/inventory/v1/inventory_item/PT-00005")]
+offer = sent_bodies[("POST", "/sell/inventory/v1/offer")]
+assert inv["availability"]["shipToLocationAvailability"]["quantity"] == 4 and offer["availableQuantity"] == 4, (inv, offer)
+assert tuple(fresh().execute("select status, quantity from items where sku = 'PT-00005'").fetchone()) == ("LISTED", 4)
+# a draft that never had a quantity still lists one
+assert listings.quantity({}) == 1 and listings._offer({**READY_DRAFT, "quantity": None}, {})["availableQuantity"] == 1
 api.call, media.upload_image, listings.policy_ids = _saved
 listings.publish = fake_publish
 

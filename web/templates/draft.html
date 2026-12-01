@@ -82,6 +82,8 @@
 
   <div class="row">
     <label>Price ($) <input name="price" value="{{ '%.2f'|format(item.price) if item.price is number else '' }}" inputmode="decimal" required></label>
+    <label title="How many identical ones you have. Each buyer gets one; the listing stays up until they're all sold.">Quantity
+      <input name="quantity" type="number" min="1" max="{{ quantity_max }}" step="1" value="{{ item.quantity or 1 }}" inputmode="numeric" required></label>
     <label>Condition
       <select name="condition">
         {% for value, label in conditions %}<option value="{{ value }}" {% if value == item.condition %}selected{% endif %}>{{ label }}</option>{% endfor %}
